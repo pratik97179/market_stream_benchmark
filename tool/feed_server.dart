@@ -14,7 +14,6 @@ Future<void> main(List<String> args) async {
   await startFeedServer(port: port, onResults: _saveResults);
 
   print('Feed server listening on port $port');
-  print('  Synthetic: /trading/json | /trading/protobuf  (?load=heavy)');
   print('  Broker:    /sahi/json | /sahi/protobuf  (?load=heavy)');
   print('  Results:   /results -> benchmark_results/*.jsonl');
 }

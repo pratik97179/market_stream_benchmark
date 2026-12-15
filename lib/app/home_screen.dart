@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:market_stream_benchmark/app/server_settings.dart';
 import 'package:market_stream_benchmark/features/trading/data/benchmark_feed.dart';
-import 'package:market_stream_benchmark/features/trading/data/trading_feed_client.dart';
 import 'package:market_stream_benchmark/features/trading/presentation/trading_screen.dart';
 
 /// Unattended suite, used by `tool/bench.dart`:

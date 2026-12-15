@@ -11,7 +11,6 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../../app/server_address.dart';
 import '../../../generated/sahi_marketdata.pb.dart';
 import '../../trading/data/benchmark_feed.dart';
-import '../../trading/data/trading_feed_client.dart';
 import '../domain/sahi_store.dart';
 import '../domain/sahi_universe.dart';
 import 'sahi_delta.dart';

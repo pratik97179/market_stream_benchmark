@@ -1,20 +1,15 @@
 import 'package:flutter/widgets.dart';
 
 import '../../../app/server_address.dart';
-import 'trading_feed_client.dart';
 
-/// One version of the app the benchmark can run. The broker-style variants
-/// are the three rounds of the findings, in order.
+enum TradingDecoder { json, protobuf }
+
+/// Server feed intensity; must match the server's `?load=` values.
+enum TradingLoad { normal, heavy }
+
+/// One version of the app the benchmark can run: the three rounds of the
+/// findings, in order.
 enum BenchmarkVariant {
-  /// Synthetic feed (`/trading/*`): small events batched per message,
-  /// decoded on the UI thread.
-  synthetic(
-    'synthetic',
-    'Synthetic Feed',
-    'Small per-change events (quotes, trades, order-book levels, candles) '
-        'batched into each message. Decoded on the UI thread.',
-  ),
-
   /// Round 1: broker-style feed decoded on the UI thread, tables built from
   /// Text widgets.
   brokerUiThread(
@@ -48,7 +43,6 @@ enum BenchmarkVariant {
   final String title;
   final String description;
 
-  bool get brokerFeed => this != synthetic;
   bool get decodeOnIsolate => this == brokerIsolate || this == brokerOptimised;
   bool get paintedTables => this == brokerOptimised;
 

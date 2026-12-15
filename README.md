@@ -84,7 +84,7 @@ builds). Useful options:
 
 | Option | |
 |---|---|
-| `--variant <id>` | Run one version: `synthetic`, `broker-ui-thread`, `broker-isolate`, `broker-optimised` (default) |
+| `--variant <id>` | Run one version: `broker-ui-thread`, `broker-isolate`, `broker-optimised` (default) |
 | `--quick` | 1 round of 10 s instead of 5 × 20 s. A smoke test, not a result to publish |
 | `--notes "..."` | Recorded in the report, e.g. battery level or thermal state |
 | `--name`, `--chip` | Override the detected device name or chip |
@@ -106,7 +106,6 @@ first, and the reports show medians.
 
 | Variant | Feed | Decoding | Tables |
 |---|---|---|---|
-| `synthetic` | Small events batched per message | UI thread | Text widgets |
 | `broker-ui-thread` | Sahi-shaped snapshots, one per message | UI thread | Text widgets |
 | `broker-isolate` | Sahi-shaped snapshots | Background isolate, newest tick per instrument, one update per frame | Text widgets |
 | `broker-optimised` | Sahi-shaped snapshots | Background isolate, as above | Painted from a glyph atlas |
@@ -143,10 +142,10 @@ tool/
   report.dart             regenerates REPORT.md files and the results index
   feed_server.dart        standalone feed server
   src/                    server, feed generators, report rendering
-proto/                    message schemas (synthetic and Sahi-shaped)
+proto/                    message schema (Sahi-shaped)
 lib/
   app/                    app shell, home screen, server address
-  features/trading/       benchmark harness, synthetic feed client and UI
+  features/trading/       benchmark harness: variants, run screen, metrics
   features/sahi/          broker feed: universe, JSON codec, background
                           isolate, per-instrument coalescing, store, dashboard
 results/                  my runs (see results/README.md)
@@ -169,6 +168,6 @@ for instruments on screen, for both table versions.
 Requires `protoc` and `dart pub global activate protoc_plugin`:
 
 ```bash
-protoc --dart_out=lib/generated -Iproto proto/market.proto proto/sahi_marketdata.proto
+protoc --dart_out=lib/generated -Iproto proto/sahi_marketdata.proto
 rm lib/generated/*.pbjson.dart   # descriptor constants; the app doesn't use them
 ```
