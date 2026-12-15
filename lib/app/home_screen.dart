@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:market_stream_benchmark/app/server_settings.dart';
+import 'package:market_stream_benchmark/features/sahi/data/sahi_engine_ffi.dart';
 import 'package:market_stream_benchmark/features/trading/data/benchmark_feed.dart';
 import 'package:market_stream_benchmark/features/trading/presentation/trading_screen.dart';
 
@@ -75,6 +76,10 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 12),
           Text(
             'Server: ${settings.serverAddress}',
+            style: theme.textTheme.bodySmall,
+          ),
+          Text(
+            'Rust engine: v${sahiEngineAbiVersion()}',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 28),

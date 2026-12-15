@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:market_stream_benchmark/app/benchmark_app.dart';
 import 'package:market_stream_benchmark/app/server_settings.dart';
+import 'package:market_stream_benchmark/features/sahi/data/sahi_engine_ffi.dart';
 import 'package:market_stream_benchmark/features/trading/data/benchmark_feed.dart';
 
 void main() {
@@ -14,6 +15,10 @@ void main() {
     }
     await tester.scrollUntilVisible(find.text('Server: 127.0.0.1:8080'), -100);
     expect(find.text('Server: 127.0.0.1:8080'), findsOneWidget);
+  });
+
+  test('Rust engine is bundled and callable through FFI', () {
+    expect(sahiEngineAbiVersion(), 1);
   });
 
   group('isValidIPv4', () {
