@@ -11,11 +11,9 @@ import 'package:market_stream_benchmark/app/server_address.dart';
 import 'package:market_stream_benchmark/app/server_settings.dart';
 import 'package:market_stream_benchmark/features/sahi/data/sahi_market_controller.dart';
 import 'package:market_stream_benchmark/features/sahi/presentation/sahi_dashboard.dart';
-import 'package:market_stream_benchmark/features/trading/presentation/widgets/market_dashboard.dart';
 
 import '../data/benchmark_feed.dart';
-import '../data/trading_feed_client.dart';
-import '../data/trading_market_controller.dart';
+import 'widgets/dashboard_panel.dart';
 
 /// One configuration of the automated benchmark suite.
 class BenchmarkSuiteConfig {
@@ -30,7 +28,7 @@ class BenchmarkSuiteConfig {
 class TradingScreen extends StatefulWidget {
   const TradingScreen({
     super.key,
-    this.variant = BenchmarkVariant.synthetic,
+    this.variant = BenchmarkVariant.brokerOptimised,
     this.suite = const [],
     this.suiteDurationSeconds = 20,
     this.suiteRounds = 5,
@@ -98,20 +96,14 @@ class _TradingScreenState extends State<TradingScreen> {
     super.initState();
 
     final variant = widget.variant;
-    if (variant.brokerFeed) {
-      final controller = SahiMarketController(
-        offUiThread: variant.decodeOnIsolate,
-      );
-      _controller = controller;
-      _dashboard = SahiDashboard(
-        store: controller.store,
-        paintedTables: variant.paintedTables,
-      );
-    } else {
-      final controller = TradingMarketController();
-      _controller = controller;
-      _dashboard = MarketDashboard(store: controller.store);
-    }
+    final controller = SahiMarketController(
+      offUiThread: variant.decodeOnIsolate,
+    );
+    _controller = controller;
+    _dashboard = SahiDashboard(
+      store: controller.store,
+      paintedTables: variant.paintedTables,
+    );
 
     if (widget.suite.isNotEmpty) {
       _durationSeconds = widget.suiteDurationSeconds;
@@ -446,18 +438,14 @@ class _TradingScreenState extends State<TradingScreen> {
                     DropdownMenuItem(
                       value: TradingLoad.normal,
                       child: Text(
-                        widget.variant.brokerFeed
-                            ? 'Normal (100 instr, ~200 ticks/s)'
-                            : 'Normal (~200 ev/s)',
+                        'Normal (100 instr, ~200 ticks/s)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     DropdownMenuItem(
                       value: TradingLoad.heavy,
                       child: Text(
-                        widget.variant.brokerFeed
-                            ? 'Heavy (1,000 instr, ~4k ticks/s)'
-                            : 'Heavy (~6k ev/s)',
+                        'Heavy (1,000 instr, ~4k ticks/s)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),

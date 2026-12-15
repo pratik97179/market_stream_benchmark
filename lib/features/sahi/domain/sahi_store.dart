@@ -1,9 +1,26 @@
 import 'package:flutter/foundation.dart';
 
 import '../../../generated/sahi_marketdata.pb.dart';
-import '../../trading/domain/market_store.dart' show Candle;
 import '../data/sahi_delta.dart';
 import 'sahi_universe.dart';
+
+class Candle {
+  Candle({
+    required this.intervalStartMicros,
+    required this.open,
+    required this.high,
+    required this.low,
+    required this.close,
+    required this.volume,
+  });
+
+  final int intervalStartMicros;
+  int open;
+  int high;
+  int low;
+  int close;
+  int volume;
+}
 
 /// Change notification for one slice of one instrument. [SahiStore.apply]
 /// marks signals dirty; [SahiStore.flush] notifies each dirty one once.

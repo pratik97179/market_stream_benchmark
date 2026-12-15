@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../domain/market_store.dart';
+import '../domain/sahi_store.dart' show Candle;
 
 /// OHLC chart. Repaints directly from [repaint], so new candles never
 /// rebuild any widgets.

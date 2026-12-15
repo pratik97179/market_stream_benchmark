@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'sahi_feed.dart';
-import 'synthetic_feed.dart';
 
 /// Where feed connection messages go. `tool/bench.dart` silences them and
 /// prints its own progress instead.
@@ -12,8 +11,6 @@ void _print(String message) => print(message);
 
 /// Starts the benchmark feed server.
 ///
-/// - `/trading/{json,protobuf}`: synthetic feed, small events batched per
-///   message.
 /// - `/sahi/{json,protobuf}`: feed shaped like Sahi's tick stream, one
 ///   full-snapshot tick per message.
 /// - `/results`: the app uploads its result lines here; [onResults] gets
@@ -28,8 +25,6 @@ Future<HttpServer> startFeedServer({
   server.listen((request) async {
     final path = request.uri.path;
     const paths = {
-      '/trading/json',
-      '/trading/protobuf',
       '/sahi/json',
       '/sahi/protobuf',
       '/results',
@@ -45,14 +40,8 @@ Future<HttpServer> startFeedServer({
       final load = request.uri.queryParameters['load'] ?? 'normal';
       if (path == '/results') {
         onResults(socket);
-      } else if (path.startsWith('/sahi/')) {
-        serveSahiFeed(socket, json: path == '/sahi/json', load: load);
       } else {
-        serveSyntheticFeed(
-          socket,
-          path,
-          load == 'heavy' ? TradingLoad.heavy : TradingLoad.normal,
-        );
+        serveSahiFeed(socket, json: path == '/sahi/json', load: load);
       }
     } catch (error) {
       serverLog('Connection failed ($path): $error');

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../trading/presentation/widgets/market_dashboard.dart'
-    show DashboardPanel;
+import '../../trading/presentation/widgets/dashboard_panel.dart';
 import '../domain/sahi_store.dart';
 import '../domain/sahi_universe.dart';
 import 'sahi_dashboard.dart'

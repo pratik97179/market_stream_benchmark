@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../trading/data/benchmark_feed.dart';
-import '../../trading/presentation/widgets/live_candle_chart.dart';
-import '../../trading/presentation/widgets/market_dashboard.dart'
-    show DashboardPanel;
+import '../../trading/presentation/widgets/dashboard_panel.dart';
 import '../domain/sahi_store.dart';
 import '../domain/sahi_universe.dart';
 import 'glyph_atlas.dart';
+import 'live_candle_chart.dart';
 import 'sahi_widget_tables.dart';
 
 const _tabular = [FontFeature.tabularFigures()];

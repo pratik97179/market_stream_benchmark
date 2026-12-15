@@ -16,9 +16,9 @@ Runs the JSON vs Protobuf benchmark on a connected phone and writes a report.
 Options:
   -d, --device <id>     Flutter device id (see `flutter devices`). Required
                         when more than one device is connected.
-  --variant <id>        synthetic | broker-ui-thread | broker-isolate |
+  --variant <id>        broker-ui-thread | broker-isolate |
                         broker-optimised (default) | all
-                        "all" runs the three broker variants in turn.
+                        "all" runs the three variants in turn.
   --duration <s>        Seconds per run (default 20).
   --rounds <n>          Rounds per format and configuration (default 5).
   --quick               Shorthand for --rounds 1 --duration 10 (a smoke
@@ -36,16 +36,12 @@ raw.jsonl and environment.json.
 ''';
 
 const _variants = [
-  'synthetic',
   'broker-ui-thread',
   'broker-isolate',
   'broker-optimised',
 ];
 
 const _descriptions = {
-  'synthetic':
-      'Synthetic feed: small events batched per message, decoded on the UI '
-      'thread, tables built from Text widgets.',
   'broker-ui-thread':
       'Broker-style (Sahi-shaped) feed, one tick per message, decoded on the '
       'UI thread; tables built from Text widgets.',
@@ -72,7 +68,7 @@ Future<void> main(List<String> argv) async {
   final duration = int.parse(args['duration'] ?? (quick ? '10' : '20'));
   final rounds = int.parse(args['rounds'] ?? (quick ? '1' : '5'));
   final variantArg = args['variant'] ?? 'broker-optimised';
-  final variants = variantArg == 'all' ? _variants.sublist(1) : [variantArg];
+  final variants = variantArg == 'all' ? _variants : [variantArg];
   for (final variant in variants) {
     if (!_variants.contains(variant)) _fail('Unknown --variant "$variant".');
   }
