@@ -29,3 +29,6 @@ app.*.map.json
 
 # Python
 *.pyc
+
+# Rust build output
+/rust/target/
