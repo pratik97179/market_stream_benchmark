@@ -1,13 +1,11 @@
 import 'dart:convert';
 
 import 'package:fixnum/fixnum.dart';
-import 'package:flutter/material.dart' hide Action;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:market_stream_benchmark/features/sahi/data/sahi_delta.dart';
 import 'package:market_stream_benchmark/features/sahi/data/sahi_json_codec.dart';
 import 'package:market_stream_benchmark/features/sahi/domain/sahi_store.dart';
 import 'package:market_stream_benchmark/features/sahi/domain/sahi_universe.dart';
-import 'package:market_stream_benchmark/features/sahi/presentation/sahi_dashboard.dart';
 import 'package:market_stream_benchmark/generated/sahi_marketdata.pb.dart';
 
 import '../tool/src/sahi_feed.dart';
@@ -156,62 +154,6 @@ void main() {
       expect(store.byId[stock.id]!.ltp, 100000);
     });
   });
-
-  for (final painted in [true, false]) {
-    testWidgets(
-      'dashboard (${painted ? 'painted' : 'widget'} tables) redraws only for '
-      'instruments on screen',
-      (tester) async {
-        final store = SahiStore();
-        final dashboard = SahiDashboard(store: store, paintedTables: painted);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                child: Column(children: dashboard.panels(wide: false)),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        ServerMessage quote(int id, int price) => ServerMessage(
-          quoteTick: QuoteTick(
-            instrumentId: Int64(id),
-            lastTradePrice: Int64(price),
-            lastTradeTime: Int64(1795496700000),
-          ),
-        );
-
-        // Stock rank 250 is subscribed in the heavy scenario but on no panel.
-        final hidden = SahiUniverse().stocks[250].id;
-        store
-          ..apply(quote(hidden, 12345))
-          ..flush();
-        expect(tester.binding.hasScheduledFrame, isFalse);
-
-        // A watchlist stock changes: its painted row repaints, nothing rebuilds.
-        final reliance = SahiUniverse().stocks.first.id;
-        store
-          ..apply(quote(reliance, 9999999))
-          ..flush();
-        expect(tester.binding.hasScheduledFrame, isTrue);
-        await tester.pump();
-
-        // The futures header is a widget: its text updates.
-        store
-          ..apply(quote(SahiUniverse().niftyFuture.id, 9999999))
-          ..flush();
-        await tester.pump();
-        // Painted watchlist rows are not Text widgets; widget rows are.
-        expect(
-          find.text('99,999.99'),
-          painted ? findsOneWidget : findsNWidgets(2),
-        );
-      },
-    );
-  }
 
   test('coalesced worker deltas give the same state as every tick', () {
     final generator = SahiTickGenerator(

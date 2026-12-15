@@ -1,10 +1,13 @@
 [toolchain]
 # Pinned for reproducible benchmark builds; native_toolchain_rust requires a version.
 channel = "1.100.0"
-# Host (for `flutter test`), iPhone, and the Android ABIs Flutter builds.
+# Host (for `flutter test`), iPhone, the iOS Simulator (both slices of a
+# simulator build), and the Android ABIs Flutter builds.
 targets = [
   "aarch64-apple-darwin",
   "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "x86_64-apple-ios",
   "aarch64-linux-android",
   "armv7-linux-androideabi",
   "x86_64-linux-android",

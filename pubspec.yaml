@@ -11,7 +11,6 @@ dependencies:
     sdk: flutter
   fixnum: ^1.1.1
   protobuf: ^6.1.0
-  web_socket_channel: ^3.0.3
   native_toolchain_rust: ^1.1.2
   hooks: ^2.2.0
 
@@ -22,3 +21,20 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Variable fonts (wght axis): pick weights with FontVariation. Licences
+  # (SIL OFL 1.1) sit next to the files.
+  fonts:
+    - family: Cormorant
+      fonts:
+        - asset: assets/fonts/CormorantGaramond.ttf
+        - asset: assets/fonts/CormorantGaramond-Italic.ttf
+          style: italic
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit.ttf
+    - family: DMMono
+      fonts:
+        - asset: assets/fonts/DMMono-Light.ttf
+          weight: 300
+        - asset: assets/fonts/DMMono-Regular.ttf
+          weight: 400

@@ -6,3 +6,13 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+
+[dependencies]
+# Rust's counterpart of Dart's package:protobuf: messages are declared with
+# derive macros (no protoc step), decoding is generated code.
+prost = "0.14"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
