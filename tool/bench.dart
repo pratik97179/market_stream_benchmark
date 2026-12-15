@@ -5,22 +5,22 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'src/report.dart';
+import 'src/race_report.dart';
 import 'src/server.dart';
 
 const _usage = '''
-Runs the JSON vs Protobuf benchmark on a connected phone and writes a report.
+Races the Dart and Rust feed engines on a connected phone and writes a
+report.
 
   dart run tool/bench.dart -d <device-id> [options]
 
 Options:
   -d, --device <id>     Flutter device id (see `flutter devices`). Required
                         when more than one device is connected.
-  --variant <id>        broker-ui-thread | broker-isolate |
-                        broker-optimised (default) | all
-                        "all" runs the three variants in turn.
-  --duration <s>        Seconds per run (default 20).
-  --rounds <n>          Rounds per format and configuration (default 5).
+  --load <name>         heavy (default) | normal: how many instruments the
+                        feed streams.
+  --duration <s>        Seconds per engine per round (default 20).
+  --rounds <n>          Rounds; each runs both engines (default 5).
   --quick               Shorthand for --rounds 1 --duration 10 (a smoke
                         test, not a result to publish).
   --host <ip>           Address the phone uses to reach this machine.
@@ -31,29 +31,11 @@ Options:
   --notes <text>        Anything worth recording (battery, thermal, ...).
   --out <dir>           Results folder (default results).
 
-Each run is saved to <out>/<date>_<device>_<variant>/ with REPORT.md,
+Each run is saved to <out>/<date>_<device>_rust-vs-dart/ with REPORT.md,
 raw.jsonl and environment.json.
 ''';
 
-const _variants = [
-  'broker-ui-thread',
-  'broker-isolate',
-  'broker-optimised',
-];
-
-const _descriptions = {
-  'broker-ui-thread':
-      'Broker-style (Sahi-shaped) feed, one tick per message, decoded on the '
-      'UI thread; tables built from Text widgets.',
-  'broker-isolate':
-      'Broker-style feed decoded on a background isolate that keeps the '
-      'newest tick per instrument and hands the UI one update per frame; '
-      'tables built from Text widgets.',
-  'broker-optimised':
-      'Broker-style feed decoded on a background isolate, one coalesced '
-      'update per frame; option chain, depth and watchlist painted from a '
-      'glyph atlas.',
-};
+const _loads = ['heavy', 'normal'];
 
 const _port = 8080;
 
@@ -67,11 +49,8 @@ Future<void> main(List<String> argv) async {
   final quick = args.containsKey('quick');
   final duration = int.parse(args['duration'] ?? (quick ? '10' : '20'));
   final rounds = int.parse(args['rounds'] ?? (quick ? '1' : '5'));
-  final variantArg = args['variant'] ?? 'broker-optimised';
-  final variants = variantArg == 'all' ? _variants : [variantArg];
-  for (final variant in variants) {
-    if (!_variants.contains(variant)) _fail('Unknown --variant "$variant".');
-  }
+  final load = args['load'] ?? 'heavy';
+  if (!_loads.contains(load)) _fail('Unknown --load "$load".');
 
   final device = await _pickDevice(args['device']);
   final isAndroid = '${device['targetPlatform']}'.startsWith('android');
@@ -110,8 +89,7 @@ Future<void> main(List<String> argv) async {
   print('Connection: $connection');
   print('Flutter:    ${flutter['version']}');
   print(
-    'Suite:      $rounds rounds × 2 formats × ${duration}s × 3 '
-    'configurations, per variant: ${variants.join(', ')}',
+    'Suite:      $rounds rounds × 2 engines × ${duration}s, $load load',
   );
   print('');
 
@@ -138,27 +116,22 @@ Future<void> main(List<String> argv) async {
   }
 
   final outDir = Directory(args['out'] ?? 'results');
-  final written = <Directory>[];
+  final Directory written;
   try {
-    for (final variant in variants) {
-      final folder = await _runVariant(
-        variant: variant,
-        device: device,
-        deviceSlug: _slug('${info['name']}'),
-        host: host,
-        duration: duration,
-        rounds: rounds,
-        outDir: outDir,
-        results: results,
-        environment: {
-          'variant': variant,
-          'variantDescription': _descriptions[variant],
-          ...environmentBase,
-          'date': DateTime.now().toIso8601String().split('T').first,
-        },
-      );
-      written.add(folder);
-    }
+    written = await _runSuite(
+      load: load,
+      device: device,
+      deviceSlug: _slug('${info['name']}'),
+      host: host,
+      duration: duration,
+      rounds: rounds,
+      outDir: outDir,
+      results: results,
+      environment: {
+        ...environmentBase,
+        'date': DateTime.now().toIso8601String().split('T').first,
+      },
+    );
   } finally {
     await server.close(force: true);
     if (isAndroid) {
@@ -172,19 +145,14 @@ Future<void> main(List<String> argv) async {
     }
   }
 
-  if (outDir.existsSync()) {
-    final all = [for (final f in runFolders(outDir)) RunData.load(f)];
-    File('${outDir.path}/README.md').writeAsStringSync(renderIndex(all));
-  }
+  writeReports(outDir, only: const []);
   print('');
-  for (final folder in written) {
-    print('Report: ${folder.path}/REPORT.md');
-  }
+  print('Report: ${written.path}/REPORT.md');
   exit(0);
 }
 
-Future<Directory> _runVariant({
-  required String variant,
+Future<Directory> _runSuite({
+  required String load,
   required Map<String, dynamic> device,
   required String deviceSlug,
   required String host,
@@ -198,16 +166,15 @@ Future<Directory> _runVariant({
       .toIso8601String()
       .substring(0, 16)
       .replaceAll(':', '-');
-  final folder = Directory('${outDir.path}/${stamp}_${deviceSlug}_$variant')
+  final folder = Directory('${outDir.path}/${stamp}_${deviceSlug}_rust-vs-dart')
     ..createSync(recursive: true);
   final rawFile = File('${folder.path}/raw.jsonl');
   final logFile = File(
     'build/bench/${folder.uri.pathSegments.where((s) => s.isNotEmpty).last}.log',
   )..createSync(recursive: true);
   final log = logFile.openWrite();
-  final totalRuns = rounds * 2 * 3;
+  final totalRuns = rounds * 2;
 
-  print('── $variant ──');
   print('Building and launching (the first build takes a few minutes)...');
 
   final done = Completer<void>();
@@ -223,17 +190,14 @@ Future<Directory> _runVariant({
     } else if (line.startsWith('BENCH_RUN ')) {
       completedRuns++;
       final run = jsonDecode(line.substring(10)) as Map<String, dynamic>;
-      final config = normaliseConfig(run['config'] as String);
-      final fps = (run['frames'] as num) / (run['elapsedSeconds'] as num);
-      final screen = config.endsWith('decode-only')
-          ? 'UI frozen'
-          : '${fps.toStringAsFixed(0).padLeft(2)} fps';
       print(
         '  [${'$completedRuns'.padLeft(2)}/$totalRuns] '
-        '${config.padRight(17)} ${(run['decoder'] as String).padRight(8)} '
-        'round ${run['round']}: $screen, decode '
-        '${(run['decodeUsPerEvent'] as num).toStringAsFixed(1)} µs/msg',
+        'round ${run['round']} ${(run['engine'] as String).padRight(5)} '
+        '${(run['workerUsPerTick'] as num).toStringAsFixed(2)} µs/tick, '
+        '${(run['ticksPerSecond'] as num).toStringAsFixed(0)} ticks/s',
       );
+    } else if (line.startsWith('BENCH_ERROR ')) {
+      print('  App error: ${line.substring(12)}');
     } else if (line.startsWith('BENCH_SUITE_DONE') && !done.isCompleted) {
       done.complete();
     }
@@ -246,7 +210,7 @@ Future<Directory> _runVariant({
     '${device['id']}',
     '--dart-define=SERVER_HOST=$host',
     '--dart-define=BENCH_SUITE=true',
-    '--dart-define=BENCH_VARIANT=$variant',
+    '--dart-define=BENCH_LOAD=$load',
     '--dart-define=BENCH_DURATION=$duration',
     '--dart-define=BENCH_ROUNDS=$rounds',
   ]);
@@ -286,10 +250,9 @@ Future<Directory> _runVariant({
   File(
     '${folder.path}/environment.json',
   ).writeAsStringSync(const JsonEncoder.withIndent('  ').convert(environment));
-  final data = RunData.load(folder);
-  File('${folder.path}/REPORT.md').writeAsStringSync(renderReport(data));
+  writeReports(outDir, only: [folder]);
   print('');
-  print(renderConsoleSummary(data));
+  print(renderRaceConsole(RaceData.load(folder)));
   return folder;
 }
 

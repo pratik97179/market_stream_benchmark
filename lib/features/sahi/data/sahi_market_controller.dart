@@ -1,189 +1,96 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
-import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../../app/server_address.dart';
-import '../../../generated/sahi_marketdata.pb.dart';
-import '../../trading/data/benchmark_feed.dart';
 import '../domain/sahi_store.dart';
 import '../domain/sahi_universe.dart';
 import 'sahi_delta.dart';
+import 'sahi_engine.dart';
 import 'sahi_feed_worker.dart';
-import 'sahi_json_codec.dart';
 
-/// Drives the Sahi-style feed: subscribes like a broker app, decodes each
-/// frame (one tick) with the chosen decoder, and applies it to [store].
-///
-/// With [offUiThread], a background isolate owns the socket, decodes and
-/// coalesces ticks, and the UI applies one compact delta per frame.
-class SahiMarketController implements BenchmarkFeedController {
-  SahiMarketController({SahiStore? store, this.offUiThread = false})
-    : store = store ?? SahiStore();
+/// Subscriber load, as the feed server knows it.
+enum SahiLoad { normal, heavy }
+
+/// What one delta from the worker carried.
+class SahiDeltaMetrics {
+  const SahiDeltaMetrics({
+    required this.ticks,
+    required this.payloadBytes,
+    required this.decodeSamples,
+    required this.workerBusyMicros,
+    required this.stalenessMicros,
+    required this.applyMicros,
+  });
+
+  final int ticks;
+  final int payloadBytes;
+
+  /// Decode time per tick, µs.
+  final Int64List decodeSamples;
+
+  /// Worker time for these ticks: decode, coalesce and bookkeeping.
+  final int workerBusyMicros;
+
+  /// Age of the oldest tick in the delta when the UI applied it.
+  final int stalenessMicros;
+  final int applyMicros;
+}
+
+/// Drives the Sahi-style feed: a background isolate owns the socket,
+/// decodes and coalesces every Protobuf tick with the chosen engine, and
+/// the UI applies one compact delta per frame to [store].
+class SahiMarketController {
+  SahiMarketController({SahiStore? store}) : store = store ?? SahiStore();
 
   final SahiStore store;
-  final bool offUiThread;
 
   Isolate? _worker;
   ReceivePort? _workerReplies;
   SendPort? _workerCommands;
   Timer? _pullTimer;
 
-  WebSocketChannel? _channel;
-  StreamSubscription<dynamic>? _subscription;
   final StreamController<bool> _connectionUpdates =
       StreamController<bool>.broadcast();
   bool _connected = false;
   bool _disposed = false;
   bool _flushScheduled = false;
+  void Function(SahiDeltaMetrics metrics)? _onMetrics;
+  void Function(int errors)? _onErrors;
 
-  @override
   Stream<bool> get connectionUpdates => _connectionUpdates.stream;
+  bool get connected => _connected;
 
-  @override
+  /// The engine of the current or last connection.
+  SahiEngineKind? engine;
+
+  /// When false, deltas are still applied and measured but the UI is not
+  /// notified and frames are not requested (decode-only runs).
   bool notifyUi = true;
 
-  @override
   void flushUi() => store.flush();
 
-  @override
   Future<void> connect({
     required ServerAddress server,
-    required TradingDecoder decoder,
-    TradingLoad load = TradingLoad.normal,
-    void Function(TradingBatchMetrics metrics)? onBatchMetrics,
-    void Function(Object error, StackTrace stackTrace)? onBatchError,
+    required SahiEngineKind engine,
+    SahiLoad load = SahiLoad.normal,
+    void Function(SahiDeltaMetrics metrics)? onMetrics,
+    void Function(int errors)? onErrors,
   }) async {
     await disconnect();
     store.reset();
+    this.engine = engine;
+    _onMetrics = onMetrics;
+    _onErrors = onErrors;
 
-    if (offUiThread) {
-      return _connectWorker(
-        server: server,
-        decoder: decoder,
-        load: load,
-        onBatchMetrics: onBatchMetrics,
-        onBatchError: onBatchError,
-      );
-    }
-
-    final json = decoder == TradingDecoder.json;
     final uri = server.websocketUri(
-      '/sahi/${json ? 'json' : 'protobuf'}',
-      query: load == TradingLoad.normal ? null : {'load': load.name},
+      '/sahi/protobuf',
+      query: load == SahiLoad.normal ? null : {'load': load.name},
     );
-    debugPrint('[SahiClient] Connecting to $uri');
-
-    final channel = WebSocketChannel.connect(uri);
-    _channel = channel;
-    try {
-      await channel.ready.timeout(const Duration(seconds: 12));
-    } catch (error) {
-      if (identical(_channel, channel)) _channel = null;
-      debugPrint('[SahiClient] CONNECTION ERROR: $error');
-      rethrow;
-    }
-    if (!identical(_channel, channel)) {
-      await channel.sink.close();
-      throw StateError('Connection cancelled');
-    }
-
-    _subscription = channel.stream.listen(
-      (message) {
-        if (_disposed) return;
-        try {
-          final payloadBytes = message is String
-              // The JSON is ASCII-only, so length equals UTF-8 byte size.
-              ? message.length
-              : (message as List<int>).length;
-
-          final decodeWatch = Stopwatch()..start();
-          final decoded = json
-              ? SahiJsonCodec.decodeServerMessage(
-                  jsonDecode(message as String) as Map<String, dynamic>,
-                )
-              : ServerMessage.fromBuffer(
-                  message is Uint8List
-                      ? message
-                      : Uint8List.fromList(message as List<int>),
-                );
-          decodeWatch.stop();
-
-          final applyWatch = Stopwatch()..start();
-          final isTick = store.apply(decoded);
-          applyWatch.stop();
-
-          if (decoded.hasError()) {
-            onBatchError?.call(
-              StateError('${decoded.error.code}: ${decoded.error.message}'),
-              StackTrace.current,
-            );
-            return;
-          }
-          if (!isTick) return;
-
-          onBatchMetrics?.call(
-            TradingBatchMetrics(
-              eventCount: 1,
-              payloadBytes: payloadBytes,
-              decodeMicroseconds: decodeWatch.elapsedMicroseconds,
-              applyMicroseconds: applyWatch.elapsedMicroseconds,
-            ),
-          );
-          if (notifyUi) _scheduleFlush();
-        } catch (error, stackTrace) {
-          debugPrint('[SahiClient] DECODE ERROR: $error');
-          onBatchError?.call(error, stackTrace);
-        }
-      },
-      onError: (Object error) {
-        debugPrint('[SahiClient] SOCKET ERROR: $error');
-        _setConnected(false);
-      },
-      onDone: () => _setConnected(false),
-    );
-
-    // Subscribe the way a broker app does: one request per mode.
-    final scenario = SahiScenario.forLoad(load.name);
-    for (final (mode, ids) in [
-      (Mode.MODE_DEPTH, scenario.depth),
-      (Mode.MODE_QUOTE, scenario.quote),
-      (Mode.MODE_LTP, scenario.ltp),
-    ]) {
-      channel.sink.add(
-        json
-            ? jsonEncode(SahiJsonCodec.encodeSubscribe(mode, ids))
-            : ClientMessage(
-                subscribe: Subscribe(
-                  mode: mode,
-                  instrumentIds: ids.map(Int64.new),
-                ),
-              ).writeToBuffer(),
-      );
-    }
-
-    _setConnected(true);
-    debugPrint('[SahiClient] Subscribed: ${scenario.description}');
-  }
-
-  Future<void> _connectWorker({
-    required ServerAddress server,
-    required TradingDecoder decoder,
-    required TradingLoad load,
-    void Function(TradingBatchMetrics metrics)? onBatchMetrics,
-    void Function(Object error, StackTrace stackTrace)? onBatchError,
-  }) async {
-    final json = decoder == TradingDecoder.json;
-    final uri = server.websocketUri(
-      '/sahi/${json ? 'json' : 'protobuf'}',
-      query: load == TradingLoad.normal ? null : {'load': load.name},
-    );
-    debugPrint('[SahiWorker] Connecting to $uri');
+    debugPrint('[SahiWorker] ${engine.label} engine, connecting to $uri');
 
     final replies = ReceivePort();
     _workerReplies = replies;
@@ -192,7 +99,7 @@ class SahiMarketController implements BenchmarkFeedController {
     replies.listen((message) {
       if (_disposed || !identical(_workerReplies, replies)) return;
       if (message is Int64List) {
-        _onDelta(message, onBatchMetrics, onBatchError);
+        _onDelta(message);
       } else if (message is SendPort) {
         _workerCommands = message;
       } else if (message == 'connected') {
@@ -212,7 +119,7 @@ class SahiMarketController implements BenchmarkFeedController {
       sahiFeedWorkerMain,
       SahiWorkerConfig(
         uri: uri.toString(),
-        json: json,
+        engine: engine,
         load: load.name,
         chartInstrumentId: store.chartInstrumentId,
         replyTo: replies.sendPort,
@@ -236,40 +143,27 @@ class SahiMarketController implements BenchmarkFeedController {
     _workerCommands?.send(SahiWorkerCommand.pull);
   }
 
-  void _onDelta(
-    Int64List delta,
-    void Function(TradingBatchMetrics metrics)? onBatchMetrics,
-    void Function(Object error, StackTrace stackTrace)? onBatchError,
-  ) {
+  void _onDelta(Int64List delta) {
     final applyWatch = Stopwatch()..start();
     store.applyDelta(delta);
     applyWatch.stop();
 
-    final ticks = delta[SahiDelta.hTicks];
     final errors = delta[SahiDelta.hDecodeErrors];
-    for (var i = 0; i < errors; i++) {
-      onBatchError?.call(StateError('Worker decode error'), StackTrace.empty);
-    }
+    if (errors > 0) _onErrors?.call(errors);
+    final ticks = delta[SahiDelta.hTicks];
     if (ticks > 0) {
-      final samples = Int64List.sublistView(
-        delta,
-        SahiDelta.headerLength,
-        SahiDelta.headerLength + delta[SahiDelta.hDecodeSamples],
-      );
-      var decodeTotal = 0;
-      for (final sample in samples) {
-        decodeTotal += sample;
-      }
-      onBatchMetrics?.call(
-        TradingBatchMetrics(
-          eventCount: ticks,
+      _onMetrics?.call(
+        SahiDeltaMetrics(
+          ticks: ticks,
           payloadBytes: delta[SahiDelta.hPayloadBytes],
-          decodeMicroseconds: decodeTotal,
-          applyMicroseconds: applyWatch.elapsedMicroseconds,
-          decodeSamples: samples,
-          workerBusyMicroseconds: delta[SahiDelta.hWorkerBusyMicros],
-          stalenessMicroseconds:
-              Timeline.now - delta[SahiDelta.hOldestReceiveMicros],
+          decodeSamples: Int64List.sublistView(
+            delta,
+            SahiDelta.headerLength,
+            SahiDelta.headerLength + delta[SahiDelta.hDecodeSamples],
+          ),
+          workerBusyMicros: delta[SahiDelta.hWorkerBusyMicros],
+          stalenessMicros: Timeline.now - delta[SahiDelta.hOldestReceiveMicros],
+          applyMicros: applyWatch.elapsedMicroseconds,
         ),
       );
     }
@@ -285,9 +179,8 @@ class SahiMarketController implements BenchmarkFeedController {
     }
   }
 
-  /// Ticks arrive one per frame, often many per display frame. Notify the
-  /// UI once per display frame, at its start, with everything applied so
-  /// far, instead of once per tick.
+  /// Notify the UI once per display frame, at its start, with everything
+  /// applied so far.
   void _scheduleFlush() {
     if (_flushScheduled) return;
     _flushScheduled = true;
@@ -303,7 +196,6 @@ class SahiMarketController implements BenchmarkFeedController {
     _connectionUpdates.add(connected);
   }
 
-  @override
   Future<void> disconnect() async {
     _pullTimer?.cancel();
     _pullTimer = null;
@@ -318,15 +210,9 @@ class SahiMarketController implements BenchmarkFeedController {
     if (worker != null) {
       Timer(const Duration(milliseconds: 500), worker.kill);
     }
-
-    await _subscription?.cancel();
-    _subscription = null;
-    await _channel?.sink.close();
-    _channel = null;
     _setConnected(false);
   }
 
-  @override
   Future<void> dispose() async {
     await disconnect();
     _disposed = true;

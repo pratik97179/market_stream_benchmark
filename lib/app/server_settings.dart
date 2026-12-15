@@ -1,6 +1,9 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 
 import 'server_address.dart';
+import 'zen.dart';
 
 /// Validates a dotted-quad IPv4 address without `dart:io`, so this file
 /// also compiles for the web target.
@@ -66,76 +69,189 @@ class AppSettingsScope extends InheritedNotifier<AppSettings> {
   }
 }
 
-class ServerSettingsAction extends StatelessWidget {
-  const ServerSettingsAction({super.key});
+/// Opens the server sheet: the feed server's IPv4 address, nothing else.
+/// [onRetry] reconnects when the address is saved unchanged.
+Future<void> showServerSheet(
+  BuildContext context, {
+  required VoidCallback onRetry,
+}) {
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close server settings',
+    barrierColor: const Color(0x99050610),
+    transitionDuration: const Duration(milliseconds: 550),
+    pageBuilder: (context, _, _) => _ServerSheet(onRetry: onRetry),
+    transitionBuilder: (context, animation, _, child) {
+      final v = Zen.ease.transform(animation.value);
+      return BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10 * v, sigmaY: 10 * v),
+        child: Opacity(
+          opacity: v,
+          child: Transform.translate(
+            offset: Offset(0, 24 * (1 - v)),
+            child: child,
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _ServerSheet extends StatefulWidget {
+  const _ServerSheet({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  State<_ServerSheet> createState() => _ServerSheetState();
+}
+
+class _ServerSheetState extends State<_ServerSheet> {
+  late final AppSettings _settings = AppSettingsScope.read(context);
+  late final TextEditingController _text = TextEditingController(
+    text: _settings.host,
+  );
+  bool _invalid = false;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final host = _text.text.trim();
+    if (!isValidIPv4(host)) {
+      setState(() => _invalid = true);
+      return;
+    }
+    if (host == _settings.host) {
+      widget.onRetry();
+    } else {
+      _settings.setHost(host);
+    }
+    Navigator.of(context).pop();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: 'Server IP settings',
-      icon: const Icon(Icons.settings_ethernet),
-      onPressed: () => _showSettingsDialog(context),
+    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          Zen.gutter,
+          0,
+          Zen.gutter,
+          bottom + MediaQuery.paddingOf(context).bottom + 40,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Feed server', style: Zen.serif(34)),
+              const SizedBox(height: 28),
+              TextField(
+                controller: _text,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                textInputAction: TextInputAction.done,
+                onChanged: (_) {
+                  if (_invalid) setState(() => _invalid = false);
+                },
+                onSubmitted: (_) => _save(),
+                style: Zen.mono(28),
+                cursorWidth: 1,
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.only(bottom: 10),
+                  hintText: '192.168.1.20',
+                  hintStyle: Zen.mono(28, color: Zen.faint),
+                  suffixText: ':${AppSettings.serverPort}',
+                  suffixStyle: Zen.mono(14, color: Zen.dim),
+                  enabledBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(
+                      color: _invalid ? Zen.down : Zen.line,
+                      width: 1,
+                    ),
+                  ),
+                  focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(
+                      color: _invalid ? Zen.down : Zen.dim,
+                      width: 1,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              AnimatedOpacity(
+                opacity: _invalid ? 1 : 0,
+                duration: const Duration(milliseconds: 300),
+                child: Text(
+                  'An IPv4 address, like 192.168.1.20',
+                  style: Zen.sans(12, color: Zen.down),
+                ),
+              ),
+              const SizedBox(height: 22),
+              ZenButton(label: 'Connect', onTap: _save),
+            ],
+          ),
+        ),
+      ),
     );
   }
+}
 
-  Future<void> _showSettingsDialog(BuildContext context) async {
-    final settings = AppSettingsScope.read(context);
-    final controller = TextEditingController(text: settings.host);
-    final formKey = GlobalKey<FormState>();
+/// Outlined, thin, springy. The app's one button shape.
+class ZenButton extends StatefulWidget {
+  const ZenButton({super.key, required this.label, required this.onTap});
 
-    final host = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Server configuration'),
-          content: Form(
-            key: formKey,
-            child: TextFormField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<ZenButton> createState() => _ZenButtonState();
+}
+
+class _ZenButtonState extends State<ZenButton> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) => setState(() => _down = false),
+        onTap: widget.onTap,
+        child: AnimatedScale(
+          scale: _down ? .97 : 1,
+          duration: const Duration(milliseconds: 400),
+          curve: Zen.spring,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 400),
+            height: 54,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _down ? const Color(0x55FFFFFF) : Zen.line,
               ),
-              decoration: const InputDecoration(
-                labelText: 'Server IP address',
-                hintText: 'e.g. 192.168.1.20',
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (!isValidIPv4(value?.trim() ?? '')) {
-                  return 'Enter a valid IPv4 address';
-                }
-                return null;
-              },
-              onFieldSubmitted: (_) {
-                if (formKey.currentState?.validate() ?? false) {
-                  Navigator.of(dialogContext).pop(controller.text.trim());
-                }
-              },
+            ),
+            child: Text(
+              widget.label,
+              style: Zen.sans(14, color: Zen.ink, tracking: .3),
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (formKey.currentState?.validate() ?? false) {
-                  Navigator.of(dialogContext).pop(controller.text.trim());
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
+        ),
+      ),
     );
-
-    controller.dispose();
-
-    if (host != null) {
-      settings.setHost(host);
-    }
   }
 }

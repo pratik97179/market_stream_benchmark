@@ -10,3 +10,4 @@ One folder per run: `REPORT.md` (readable), `raw.jsonl` (what the app measured) 
 | [2026-11-24T19-25_redmi-9a_broker-isolate](2026-11-24T19-25_redmi-9a_broker-isolate/REPORT.md) | Redmi 9A | broker-isolate | 21 / 17 | 63.2 µs / 31.5 µs | 6.1× |
 | [2026-11-24T19-50_redmi-9a_broker-optimised](2026-11-24T19-50_redmi-9a_broker-optimised/REPORT.md) | Redmi 9A | broker-optimised | 57 / 59 | 56.0 µs / 28.2 µs | 6.1× |
 | [2026-11-24T20-16_iphone-13_broker-optimised](2026-11-24T20-16_iphone-13_broker-optimised/REPORT.md) | iPhone 13 | broker-optimised | 60 / 60 | 16.4 µs / 6.0 µs | 6.1× |
+

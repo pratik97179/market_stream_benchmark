@@ -32,3 +32,6 @@ app.*.map.json
 
 # Rust build output
 /rust/target/
+
+# Design prototypes (local only)
+/prototypes/
