@@ -4,12 +4,43 @@ import 'package:flutter/foundation.dart';
 
 import '../../../app/server_address.dart';
 import 'sahi_engine.dart';
+import 'sahi_frame_log.dart';
 import 'sahi_market_controller.dart';
 
 enum SahiFeedStatus { idle, connecting, live, failed }
 
-/// The live feed behind the Stream and Market screens: which engine reads
-/// it, whether it is connected, and a rolling cost per tick.
+/// One measurement window of the live feed.
+class SahiLiveSample {
+  const SahiLiveSample({
+    required this.engine,
+    required this.microsPerTick,
+    required this.ticksPerSecond,
+    required this.bytesPerSecond,
+    required this.busyPercent,
+    required this.decodeP50,
+    required this.ageP50Micros,
+  });
+
+  final SahiEngineKind engine;
+
+  /// Worker time per tick (decode plus coalesce), µs.
+  final double microsPerTick;
+  final double ticksPerSecond;
+  final double bytesPerSecond;
+
+  /// Share of wall time the worker isolate spent on ticks.
+  final double busyPercent;
+
+  /// Median decode time per tick, µs.
+  final int decodeP50;
+
+  /// Median age of a tick when the UI applied it, µs.
+  final int ageP50Micros;
+}
+
+/// The live feed behind the Live and Market screens: which engine reads
+/// it, whether it is connected, and one [SahiLiveSample] per 400 ms window
+/// for the last minute.
 ///
 /// The race borrows [controller]; call [suspend] before and [resume] after.
 class SahiLiveFeed extends ChangeNotifier {
@@ -17,7 +48,10 @@ class SahiLiveFeed extends ChangeNotifier {
 
   final SahiMarketController controller;
 
-  static const Duration _window = Duration(milliseconds: 400);
+  static const Duration window = Duration(milliseconds: 400);
+
+  /// Samples kept: one minute of windows.
+  static const int historyLength = 150;
 
   SahiEngineKind _engine = SahiEngineKind.dart;
   SahiFeedStatus _status = SahiFeedStatus.idle;
@@ -28,19 +62,50 @@ class SahiLiveFeed extends ChangeNotifier {
   // Current window.
   int _ticks = 0;
   int _busyMicros = 0;
+  int _bytes = 0;
+  final List<int> _decode = [];
+  final List<int> _ages = [];
   final Stopwatch _windowWatch = Stopwatch();
   Timer? _windowTimer;
 
-  double? _microsPerTick;
-  double _ticksPerSecond = 0;
+  final List<SahiLiveSample> _history = [];
+  int _decodeErrors = 0;
+  int _totalTicks = 0;
+  int _totalBytes = 0;
+  bool _inspecting = false;
+
+  /// Frames sampled for the Feed Inspector while [inspecting].
+  final SahiFrameLog frames = SahiFrameLog();
 
   SahiEngineKind get engine => _engine;
   SahiFeedStatus get status => _status;
   ServerAddress? get server => _server;
 
-  /// Worker time per tick (decode plus coalesce), µs; null until measured.
-  double? get microsPerTick => _microsPerTick;
-  double get ticksPerSecond => _ticksPerSecond;
+  /// Oldest first; each sample remembers which engine produced it.
+  List<SahiLiveSample> get history => _history;
+
+  /// The latest window, if it was measured with the current engine.
+  SahiLiveSample? get latest {
+    final last = _history.isEmpty ? null : _history.last;
+    return last != null && last.engine == _engine ? last : null;
+  }
+
+  /// Malformed frames since the current connection opened.
+  int get decodeErrors => _decodeErrors;
+
+  /// Ticks and payload bytes since the current connection opened.
+  int get totalTicks => _totalTicks;
+  int get totalBytes => _totalBytes;
+
+  /// Whether the worker copies sampled raw frames into [frames].
+  bool get inspecting => _inspecting;
+
+  void setInspecting(bool on) {
+    if (on == _inspecting) return;
+    _inspecting = on;
+    controller.setInspect(on);
+    notifyListeners();
+  }
 
   /// Connects to [server], or reconnects if it changed.
   Future<void> start(ServerAddress server) {
@@ -58,7 +123,6 @@ class SahiLiveFeed extends ChangeNotifier {
   Future<void> select(SahiEngineKind engine) {
     if (engine == _engine) return Future.value();
     _engine = engine;
-    _microsPerTick = null;
     notifyListeners();
     return _connect();
   }
@@ -81,6 +145,10 @@ class SahiLiveFeed extends ChangeNotifier {
     if (server == null || _suspended) return;
     final attempt = ++_attempt;
     _stopWindow();
+    _decodeErrors = 0;
+    _totalTicks = 0;
+    _totalBytes = 0;
+    frames.clear();
     _setStatus(SahiFeedStatus.connecting);
     controller.notifyUi = true;
     try {
@@ -88,8 +156,13 @@ class SahiLiveFeed extends ChangeNotifier {
         server: server,
         engine: _engine,
         onMetrics: _onMetrics,
+        onErrors: (n) => _decodeErrors += n,
+        onFrame: frames.add,
+        inspect: _inspecting,
       );
       if (attempt != _attempt) return;
+      // A toggle while connecting reached no worker; send the current state.
+      controller.setInspect(_inspecting);
       _startWindow();
       _setStatus(SahiFeedStatus.live);
     } catch (error) {
@@ -102,15 +175,33 @@ class SahiLiveFeed extends ChangeNotifier {
   void _onMetrics(SahiDeltaMetrics m) {
     _ticks += m.ticks;
     _busyMicros += m.workerBusyMicros;
+    _bytes += m.payloadBytes;
+    _totalTicks += m.ticks;
+    _totalBytes += m.payloadBytes;
+    _decode.addAll(m.decodeSamples);
+    _ages.add(m.stalenessMicros);
+  }
+
+  void _resetWindow() {
+    _ticks = 0;
+    _busyMicros = 0;
+    _bytes = 0;
+    _decode.clear();
+    _ages.clear();
+  }
+
+  static int _median(List<int> values) {
+    if (values.isEmpty) return 0;
+    values.sort();
+    return values[values.length ~/ 2];
   }
 
   void _startWindow() {
-    _ticks = 0;
-    _busyMicros = 0;
+    _resetWindow();
     _windowWatch
       ..reset()
       ..start();
-    _windowTimer = Timer.periodic(_window, (_) => _closeWindow());
+    _windowTimer = Timer.periodic(window, (_) => _closeWindow());
   }
 
   void _closeWindow() {
@@ -123,17 +214,21 @@ class SahiLiveFeed extends ChangeNotifier {
       _stopWindow();
       return;
     }
-    _ticksPerSecond = seconds > 0 ? _ticks / seconds : 0;
-    if (_ticks > 0) {
-      final sample = _busyMicros / _ticks;
-      final previous = _microsPerTick;
-      // Light smoothing so the number reads calmly.
-      _microsPerTick = previous == null
-          ? sample
-          : previous * .6 + sample * .4;
+    if (_ticks > 0 && seconds > 0) {
+      _history.add(
+        SahiLiveSample(
+          engine: _engine,
+          microsPerTick: _busyMicros / _ticks,
+          ticksPerSecond: _ticks / seconds,
+          bytesPerSecond: _bytes / seconds,
+          busyPercent: _busyMicros / (seconds * 1e4),
+          decodeP50: _median(_decode),
+          ageP50Micros: _median(_ages),
+        ),
+      );
+      if (_history.length > historyLength) _history.removeAt(0);
     }
-    _ticks = 0;
-    _busyMicros = 0;
+    _resetWindow();
     notifyListeners();
   }
 
@@ -141,7 +236,6 @@ class SahiLiveFeed extends ChangeNotifier {
     _windowTimer?.cancel();
     _windowTimer = null;
     _windowWatch.stop();
-    _ticksPerSecond = 0;
   }
 
   void _setStatus(SahiFeedStatus status) {
@@ -154,6 +248,7 @@ class SahiLiveFeed extends ChangeNotifier {
   void dispose() {
     _attempt++;
     _stopWindow();
+    frames.dispose();
     super.dispose();
   }
 }

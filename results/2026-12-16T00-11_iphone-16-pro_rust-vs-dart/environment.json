@@ -1,0 +1,18 @@
+{
+  "device": {
+    "name": "iPhone 16 Pro",
+    "os": "iOS 26.0 23A340",
+    "manufacturer": "Apple",
+    "model": "iPhone17,1"
+  },
+  "connection": "Network (Wi-Fi/LAN): app connects to this machine",
+  "host": "macOS 27.2.1",
+  "flutter": {
+    "version": "3.47.9",
+    "dart": "3.13.7",
+    "engine": "89c39edfdfae2949f6806e4a315c0c08522238b7"
+  },
+  "gitCommit": "71598c6 (with uncommitted changes)",
+  "command": "dart run tool/bench.dart -d <device> --variant all",
+  "date": "2026-12-16"
+}

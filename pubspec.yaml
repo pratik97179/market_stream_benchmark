@@ -21,20 +21,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # Variable fonts (wght axis): pick weights with FontVariation. Licences
-  # (SIL OFL 1.1) sit next to the files.
+  # Variable font (wdth and wght axes): Bench.mono picks both with
+  # FontVariation. Labels and headings use the system font. Licence
+  # (SIL OFL 1.1) sits next to the file.
   fonts:
-    - family: Cormorant
+    - family: MartianMono
       fonts:
-        - asset: assets/fonts/CormorantGaramond.ttf
-        - asset: assets/fonts/CormorantGaramond-Italic.ttf
-          style: italic
-    - family: Outfit
-      fonts:
-        - asset: assets/fonts/Outfit.ttf
-    - family: DMMono
-      fonts:
-        - asset: assets/fonts/DMMono-Light.ttf
-          weight: 300
-        - asset: assets/fonts/DMMono-Regular.ttf
-          weight: 400
+        - asset: assets/fonts/MartianMono.ttf

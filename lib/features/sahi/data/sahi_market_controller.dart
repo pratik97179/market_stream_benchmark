@@ -60,12 +60,20 @@ class SahiMarketController {
   bool _flushScheduled = false;
   void Function(SahiDeltaMetrics metrics)? _onMetrics;
   void Function(int errors)? _onErrors;
+  void Function(SahiFrameSample sample)? _onFrame;
 
   Stream<bool> get connectionUpdates => _connectionUpdates.stream;
   bool get connected => _connected;
 
   /// The engine of the current or last connection.
   SahiEngineKind? engine;
+
+  /// Feed URI and subscription load of the current or last connection.
+  Uri? uri;
+  SahiLoad? load;
+
+  /// When the current connection subscribed; null while disconnected.
+  DateTime? connectedAt;
 
   /// When false, deltas are still applied and measured but the UI is not
   /// notified and frames are not requested (decode-only runs).
@@ -79,17 +87,22 @@ class SahiMarketController {
     SahiLoad load = SahiLoad.normal,
     void Function(SahiDeltaMetrics metrics)? onMetrics,
     void Function(int errors)? onErrors,
+    void Function(SahiFrameSample sample)? onFrame,
+    bool inspect = false,
   }) async {
     await disconnect();
     store.reset();
     this.engine = engine;
+    this.load = load;
     _onMetrics = onMetrics;
     _onErrors = onErrors;
+    _onFrame = onFrame;
 
     final uri = server.websocketUri(
       '/sahi/protobuf',
       query: load == SahiLoad.normal ? null : {'load': load.name},
     );
+    this.uri = uri;
     debugPrint('[SahiWorker] ${engine.label} engine, connecting to $uri');
 
     final replies = ReceivePort();
@@ -100,6 +113,8 @@ class SahiMarketController {
       if (_disposed || !identical(_workerReplies, replies)) return;
       if (message is Int64List) {
         _onDelta(message);
+      } else if (message is SahiFrameSample) {
+        _onFrame?.call(message);
       } else if (message is SendPort) {
         _workerCommands = message;
       } else if (message == 'connected') {
@@ -123,6 +138,7 @@ class SahiMarketController {
         load: load.name,
         chartInstrumentId: store.chartInstrumentId,
         replyTo: replies.sendPort,
+        inspect: inspect,
       ),
       debugName: 'sahi-feed-worker',
     );
@@ -137,6 +153,11 @@ class SahiMarketController {
       '[SahiWorker] Subscribed: ${SahiScenario.forLoad(load.name).description}',
     );
   }
+
+  /// Turns raw-frame sampling on or off for the open connection.
+  void setInspect(bool on) => _workerCommands?.send(
+    on ? SahiWorkerCommand.inspectOn : SahiWorkerCommand.inspectOff,
+  );
 
   void _pull() {
     if (_disposed) return;
@@ -193,6 +214,7 @@ class SahiMarketController {
   void _setConnected(bool connected) {
     if (_connected == connected || _disposed) return;
     _connected = connected;
+    connectedAt = connected ? DateTime.now() : null;
     _connectionUpdates.add(connected);
   }
 
