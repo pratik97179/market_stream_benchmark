@@ -1,9 +1,8 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
+import 'bench_theme.dart';
+import 'bench_widgets.dart';
 import 'server_address.dart';
-import 'zen.dart';
 
 /// Validates a dotted-quad IPv4 address without `dart:io`, so this file
 /// also compiles for the web target.
@@ -69,7 +68,7 @@ class AppSettingsScope extends InheritedNotifier<AppSettings> {
   }
 }
 
-/// Opens the server sheet: the feed server's IPv4 address, nothing else.
+/// Opens the server panel: the feed server's IPv4 address, nothing else.
 /// [onRetry] reconnects when the address is saved unchanged.
 Future<void> showServerSheet(
   BuildContext context, {
@@ -79,19 +78,16 @@ Future<void> showServerSheet(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Close server settings',
-    barrierColor: const Color(0x99050610),
-    transitionDuration: const Duration(milliseconds: 550),
+    barrierColor: const Color(0xB3000000),
+    transitionDuration: const Duration(milliseconds: 260),
     pageBuilder: (context, _, _) => _ServerSheet(onRetry: onRetry),
     transitionBuilder: (context, animation, _, child) {
-      final v = Zen.ease.transform(animation.value);
-      return BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10 * v, sigmaY: 10 * v),
-        child: Opacity(
-          opacity: v,
-          child: Transform.translate(
-            offset: Offset(0, 24 * (1 - v)),
-            child: child,
-          ),
+      final v = Bench.ease.transform(animation.value);
+      return Opacity(
+        opacity: v,
+        child: Transform.translate(
+          offset: Offset(0, 16 * (1 - v)),
+          child: child,
         ),
       );
     },
@@ -139,12 +135,17 @@ class _ServerSheetState extends State<_ServerSheet> {
     final bottom = MediaQuery.viewInsetsOf(context).bottom;
     return Align(
       alignment: Alignment.bottomCenter,
-      child: Padding(
+      child: Container(
+        width: double.infinity,
+        decoration: const BoxDecoration(
+          color: Bench.bg,
+          border: Border(top: BorderSide(color: Bench.rule)),
+        ),
         padding: EdgeInsets.fromLTRB(
-          Zen.gutter,
-          0,
-          Zen.gutter,
-          bottom + MediaQuery.paddingOf(context).bottom + 40,
+          Bench.gutter,
+          20,
+          Bench.gutter,
+          bottom + MediaQuery.paddingOf(context).bottom + 24,
         ),
         child: Material(
           type: MaterialType.transparency,
@@ -152,8 +153,19 @@ class _ServerSheetState extends State<_ServerSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Feed server', style: Zen.serif(34)),
-              const SizedBox(height: 28),
+              const SectionHeader('Feed server'),
+              const SizedBox(height: 8),
+              Text(
+                'Run `dart run tool/feed_server.dart` on a computer on the '
+                'same network and enter its address.',
+                style: Bench.heading(
+                  12.5,
+                  color: Bench.dim,
+                  weight: 400,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 20),
               TextField(
                 controller: _text,
                 autofocus: true,
@@ -165,90 +177,36 @@ class _ServerSheetState extends State<_ServerSheet> {
                   if (_invalid) setState(() => _invalid = false);
                 },
                 onSubmitted: (_) => _save(),
-                style: Zen.mono(28),
+                style: Bench.mono(22, weight: 300),
                 cursorWidth: 1,
+                cursorColor: Bench.rust,
                 decoration: InputDecoration(
                   isDense: true,
                   contentPadding: const EdgeInsets.only(bottom: 10),
                   hintText: '192.168.1.20',
-                  hintStyle: Zen.mono(28, color: Zen.faint),
+                  hintStyle: Bench.mono(22, color: Bench.faint, weight: 300),
                   suffixText: ':${AppSettings.serverPort}',
-                  suffixStyle: Zen.mono(14, color: Zen.dim),
+                  suffixStyle: Bench.mono(13, color: Bench.dim),
                   enabledBorder: UnderlineInputBorder(
                     borderSide: BorderSide(
-                      color: _invalid ? Zen.down : Zen.line,
-                      width: 1,
+                      color: _invalid ? Bench.down : Bench.rule,
                     ),
                   ),
                   focusedBorder: UnderlineInputBorder(
                     borderSide: BorderSide(
-                      color: _invalid ? Zen.down : Zen.dim,
-                      width: 1,
+                      color: _invalid ? Bench.down : Bench.dim,
                     ),
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
-              AnimatedOpacity(
-                opacity: _invalid ? 1 : 0,
-                duration: const Duration(milliseconds: 300),
-                child: Text(
-                  'An IPv4 address, like 192.168.1.20',
-                  style: Zen.sans(12, color: Zen.down),
-                ),
+              const SizedBox(height: 8),
+              Text(
+                _invalid ? 'Enter an IPv4 address, like 192.168.1.20.' : '',
+                style: Bench.mono(10.5, color: Bench.down),
               ),
-              const SizedBox(height: 22),
-              ZenButton(label: 'Connect', onTap: _save),
+              const SizedBox(height: 16),
+              BenchButton(label: 'Connect', primary: true, onTap: _save),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Outlined, thin, springy. The app's one button shape.
-class ZenButton extends StatefulWidget {
-  const ZenButton({super.key, required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  State<ZenButton> createState() => _ZenButtonState();
-}
-
-class _ZenButtonState extends State<ZenButton> {
-  bool _down = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => setState(() => _down = true),
-        onTapCancel: () => setState(() => _down = false),
-        onTapUp: (_) => setState(() => _down = false),
-        onTap: widget.onTap,
-        child: AnimatedScale(
-          scale: _down ? .97 : 1,
-          duration: const Duration(milliseconds: 400),
-          curve: Zen.spring,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 400),
-            height: 54,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: _down ? const Color(0x55FFFFFF) : Zen.line,
-              ),
-            ),
-            child: Text(
-              widget.label,
-              style: Zen.sans(14, color: Zen.ink, tracking: .3),
-            ),
           ),
         ),
       ),

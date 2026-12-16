@@ -1,0 +1,180 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+
+import 'sahi_engine.dart';
+
+/// One probe window of the whole app process.
+class RuntimeSample {
+  const RuntimeSample({
+    required this.engine,
+    required this.rssBytes,
+    required this.cpuPercent,
+    required this.frames,
+    required this.buildP50Micros,
+    required this.buildP95Micros,
+    required this.rasterP50Micros,
+    required this.rasterP95Micros,
+    required this.seconds,
+  });
+
+  /// Engine reading the feed during this window; null when none was.
+  final SahiEngineKind? engine;
+
+  /// Resident set size of the process: Dart heaps plus native memory,
+  /// the Rust engine's included.
+  final int rssBytes;
+
+  /// Process CPU time (user + system) over wall time, all threads.
+  /// 100 is one core. Null where the platform gives no reading.
+  final double? cpuPercent;
+
+  /// Frames the engine rendered in this window.
+  final int frames;
+  final int buildP50Micros;
+  final int buildP95Micros;
+  final int rasterP50Micros;
+  final int rasterP95Micros;
+  final double seconds;
+
+  double get framesPerSecond => seconds == 0 ? 0 : frames / seconds;
+}
+
+/// Samples process memory, process CPU and frame timings once per
+/// [window]. Reads only what the OS and the Flutter engine report; nothing
+/// is estimated.
+class RuntimeProbe extends ChangeNotifier {
+  RuntimeProbe({required this.engineOf});
+
+  /// Which engine reads the feed right now, for tagging samples.
+  final SahiEngineKind? Function() engineOf;
+
+  static const Duration window = Duration(seconds: 1);
+
+  /// Samples kept: ten minutes, enough for a 5-round race of 20 s runs.
+  static const int historyLength = 600;
+
+  final List<RuntimeSample> _history = [];
+  final List<FrameTiming> _timings = [];
+  final Stopwatch _wall = Stopwatch();
+  Timer? _timer;
+  int? _cpuMicros;
+
+  /// Oldest first.
+  List<RuntimeSample> get history => _history;
+  RuntimeSample? get latest => _history.isEmpty ? null : _history.last;
+
+  bool get running => _timer != null;
+
+  void start() {
+    if (_timer != null) return;
+    SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    _cpuMicros = processCpuMicros();
+    _wall
+      ..reset()
+      ..start();
+    _timer = Timer.periodic(window, (_) => _sample());
+  }
+
+  void stop() {
+    if (_timer == null) return;
+    _timer!.cancel();
+    _timer = null;
+    _wall.stop();
+    SchedulerBinding.instance.removeTimingsCallback(_onTimings);
+    _timings.clear();
+  }
+
+  void _onTimings(List<FrameTiming> timings) => _timings.addAll(timings);
+
+  void _sample() {
+    final seconds = _wall.elapsedMicroseconds / 1e6;
+    _wall
+      ..reset()
+      ..start();
+    final cpu = processCpuMicros();
+    final lastCpu = _cpuMicros;
+    _cpuMicros = cpu;
+
+    final build = [for (final t in _timings) t.buildDuration.inMicroseconds]
+      ..sort();
+    final raster = [for (final t in _timings) t.rasterDuration.inMicroseconds]
+      ..sort();
+    _timings.clear();
+
+    _history.add(
+      RuntimeSample(
+        engine: engineOf(),
+        rssBytes: ProcessInfo.currentRss,
+        cpuPercent: cpu == null || lastCpu == null || seconds == 0
+            ? null
+            : (cpu - lastCpu) / (seconds * 1e4),
+        frames: build.length,
+        buildP50Micros: percentile(build, 50),
+        buildP95Micros: percentile(build, 95),
+        rasterP50Micros: percentile(raster, 50),
+        rasterP95Micros: percentile(raster, 95),
+        seconds: seconds,
+      ),
+    );
+    if (_history.length > historyLength) _history.removeAt(0);
+    notifyListeners();
+  }
+
+  /// Nearest-rank percentile of sorted [v]; 0 when empty.
+  static int percentile(List<int> v, int p) {
+    if (v.isEmpty) return 0;
+    final rank = (p / 100 * v.length).ceil().clamp(1, v.length);
+    return v[rank - 1];
+  }
+
+  @override
+  void dispose() {
+    stop();
+    super.dispose();
+  }
+}
+
+// getrusage(RUSAGE_SELF) through libc. On 64-bit Darwin, Linux and Android
+// struct rusage starts with ru_utime then ru_stime, 16 bytes each:
+// tv_sec (int64) then tv_usec (read as its low 32 bits, little-endian).
+typedef _GetrusageC = Int32 Function(Int32 who, Pointer<Uint8> usage);
+typedef _Getrusage = int Function(int who, Pointer<Uint8> usage);
+typedef _MallocC = Pointer<Uint8> Function(IntPtr size);
+typedef _Malloc = Pointer<Uint8> Function(int size);
+
+final ({_Getrusage call, Pointer<Uint8> buffer})? _rusage = () {
+  if (sizeOf<IntPtr>() != 8) return null;
+  if (!(Platform.isIOS ||
+      Platform.isMacOS ||
+      Platform.isAndroid ||
+      Platform.isLinux)) {
+    return null;
+  }
+  try {
+    final libc = DynamicLibrary.process();
+    final call = libc.lookupFunction<_GetrusageC, _Getrusage>('getrusage');
+    // struct rusage is 144 bytes on these platforms; one buffer, kept for
+    // the life of the process.
+    final buffer = libc.lookupFunction<_MallocC, _Malloc>('malloc')(256);
+    if (buffer == nullptr) return null;
+    return (call: call, buffer: buffer);
+  } catch (_) {
+    return null;
+  }
+}();
+
+/// CPU time used by this process so far (user + system, all threads), µs.
+/// Null where it cannot be read.
+int? processCpuMicros() {
+  final r = _rusage;
+  if (r == null || r.call(0, r.buffer) != 0) return null;
+  final b = r.buffer;
+  int timeval(int offset) =>
+      (b + offset).cast<Int64>().value * 1000000 +
+      (b + offset + 8).cast<Int32>().value;
+  return timeval(0) + timeval(16);
+}

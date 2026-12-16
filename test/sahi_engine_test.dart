@@ -29,8 +29,14 @@ void main() {
       ticksPerSecond: 4000,
     );
     final chartId = SahiStore().chartInstrumentId;
-    final dart = SahiFeedEngine(SahiEngineKind.dart, chartInstrumentId: chartId);
-    final rust = SahiFeedEngine(SahiEngineKind.rust, chartInstrumentId: chartId);
+    final dart = SahiFeedEngine(
+      SahiEngineKind.dart,
+      chartInstrumentId: chartId,
+    );
+    final rust = SahiFeedEngine(
+      SahiEngineKind.rust,
+      chartInstrumentId: chartId,
+    );
     addTearDown(rust.dispose);
 
     var deltas = 0;

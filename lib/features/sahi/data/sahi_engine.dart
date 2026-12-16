@@ -21,11 +21,13 @@ enum SahiEngineKind {
 
 /// Decode-and-coalesce step of the feed worker. One instance per worker.
 abstract interface class SahiFeedEngine {
-  factory SahiFeedEngine(SahiEngineKind kind, {required int chartInstrumentId}) =>
-      switch (kind) {
-        SahiEngineKind.dart => DartFeedEngine(chartInstrumentId),
-        SahiEngineKind.rust => RustFeedEngine(chartInstrumentId),
-      };
+  factory SahiFeedEngine(
+    SahiEngineKind kind, {
+    required int chartInstrumentId,
+  }) => switch (kind) {
+    SahiEngineKind.dart => DartFeedEngine(chartInstrumentId),
+    SahiEngineKind.rust => RustFeedEngine(chartInstrumentId),
+  };
 
   /// Decodes one frame and folds it in. Decode time covers everything
   /// between the frame's bytes in Dart and a decoded message, including the
@@ -82,7 +84,8 @@ final class DartFeedEngine implements SahiFeedEngine {
 }
 
 final class RustFeedEngine implements SahiFeedEngine {
-  RustFeedEngine(int chartInstrumentId) : _engine = rustEngineNew(chartInstrumentId);
+  RustFeedEngine(int chartInstrumentId)
+    : _engine = rustEngineNew(chartInstrumentId);
 
   Pointer<RustEngine> _engine;
   final Stopwatch _watch = Stopwatch()..start();

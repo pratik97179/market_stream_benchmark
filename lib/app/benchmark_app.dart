@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'app_shell.dart';
+import 'bench_theme.dart';
 import 'server_settings.dart';
-import 'zen.dart';
-import 'zen_shell.dart';
 
 class BenchmarkApp extends StatefulWidget {
   const BenchmarkApp({super.key});
@@ -31,23 +31,22 @@ class _BenchmarkAppState extends State<BenchmarkApp> {
     return AppSettingsScope(
       settings: _settings,
       child: MaterialApp(
-        title: 'Dart or Rust',
+        title: 'Dart vs Rust bench',
         debugShowCheckedModeBanner: false,
         // Only text editing and selection come from Material; every visible
         // component is drawn by the app.
         theme: ThemeData(
           brightness: Brightness.dark,
-          scaffoldBackgroundColor: Zen.bg,
-          fontFamily: 'Outfit',
+          scaffoldBackgroundColor: Bench.bg,
           splashFactory: NoSplash.splashFactory,
           highlightColor: Colors.transparent,
           textSelectionTheme: const TextSelectionThemeData(
-            cursorColor: Zen.rust,
-            selectionColor: Color(0x40FF9A5C),
-            selectionHandleColor: Zen.rust,
+            cursorColor: Bench.rust,
+            selectionColor: Color(0x40FF7A2F),
+            selectionHandleColor: Bench.rust,
           ),
         ),
-        home: const ZenShell(),
+        home: const AppShell(),
       ),
     );
   }

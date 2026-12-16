@@ -408,6 +408,17 @@ Future<String> _lanAddress() async {
 Map<String, String?> _parseArgs(List<String> argv) {
   final args = <String, String?>{};
   const flags = {'quick', 'help'};
+  const options = {
+    'device',
+    'load',
+    'duration',
+    'rounds',
+    'host',
+    'name',
+    'chip',
+    'notes',
+    'out',
+  };
   const aliases = {'d': 'device', 'h': 'help'};
   for (var i = 0; i < argv.length; i++) {
     final raw = argv[i];
@@ -417,6 +428,8 @@ Map<String, String?> _parseArgs(List<String> argv) {
         raw.replaceFirst(RegExp('^-+'), '');
     if (flags.contains(key)) {
       args[key] = null;
+    } else if (!options.contains(key)) {
+      _fail('Unknown option "$raw".\n\n$_usage');
     } else if (i + 1 < argv.length) {
       args[key] = argv[++i];
     } else {

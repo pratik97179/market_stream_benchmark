@@ -15,6 +15,20 @@ abstract final class SahiWorkerCommand {
   /// Send the next delta as soon as there is something in it.
   static const String pull = 'pull';
   static const String close = 'close';
+
+  /// Start or stop sending [SahiFrameSample]s for the Feed Inspector.
+  static const String inspectOn = 'inspect-on';
+  static const String inspectOff = 'inspect-off';
+}
+
+/// A copy of one raw frame, as the worker received it, for inspection.
+/// Taken after the engine is done with the frame, outside its timed work.
+class SahiFrameSample {
+  const SahiFrameSample({required this.receiveMicros, required this.bytes});
+
+  /// [Timeline.now] when the frame reached the worker.
+  final int receiveMicros;
+  final Uint8List bytes;
 }
 
 /// Startup parameters for [sahiFeedWorkerMain].
@@ -25,6 +39,7 @@ class SahiWorkerConfig {
     required this.load,
     required this.chartInstrumentId,
     required this.replyTo,
+    this.inspect = false,
   });
 
   final String uri;
@@ -34,8 +49,15 @@ class SahiWorkerConfig {
 
   /// Receives: the worker's command [SendPort], then `'connected'` or an
   /// error string, then one [Int64List] delta per pull, then `'closed'`.
+  /// While inspecting, [SahiFrameSample]s arrive in between.
   final SendPort replyTo;
+
+  /// Start with inspection on.
+  final bool inspect;
 }
+
+/// Most frames per second sent for inspection; the rest are not copied.
+const int sahiInspectMaxFramesPerSecond = 20;
 
 /// Background isolate entry point: owns the WebSocket, decodes every
 /// Protobuf tick with the chosen engine, coalesces per instrument, and hands
@@ -59,6 +81,9 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     chartInstrumentId: config.chartInstrumentId,
   );
   var uiWaiting = false;
+  var inspect = config.inspect;
+  var lastSampleMicros = 0;
+  const sampleGapMicros = 1000000 ~/ sahiInspectMaxFramesPerSecond;
 
   void sendDeltaIfWaiting() {
     if (!uiWaiting || !engine.hasPending) return;
@@ -71,11 +96,15 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
       if (message is! List<int>) return; // the Protobuf feed is binary
       final receive = Timeline.now;
       final watch = Stopwatch()..start();
-      engine.ingest(
-        message is Uint8List ? message : Uint8List.fromList(message),
-        receiveMicros: receive,
-      );
+      final frame = message is Uint8List
+          ? message
+          : Uint8List.fromList(message);
+      engine.ingest(frame, receiveMicros: receive);
       engine.addBusy(watch.elapsedMicroseconds);
+      if (inspect && receive - lastSampleMicros >= sampleGapMicros) {
+        lastSampleMicros = receive;
+        replyTo.send(SahiFrameSample(receiveMicros: receive, bytes: frame));
+      }
       sendDeltaIfWaiting();
     },
     onDone: () => replyTo.send('closed'),
@@ -102,6 +131,10 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     if (command == SahiWorkerCommand.pull) {
       uiWaiting = true;
       sendDeltaIfWaiting();
+    } else if (command == SahiWorkerCommand.inspectOn) {
+      inspect = true;
+    } else if (command == SahiWorkerCommand.inspectOff) {
+      inspect = false;
     } else if (command == SahiWorkerCommand.close) {
       break;
     }
