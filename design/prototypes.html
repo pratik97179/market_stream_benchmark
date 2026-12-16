@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dart vs Rust Lab: three UI directions</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #050608; color: #C9CED6; font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+.top { position: sticky; top: 0; z-index: 10; background: #050608ee; backdrop-filter: blur(8px); border-bottom: 1px solid #1A1D22; padding: 14px 32px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+.top h1 { font-size: 15px; font-weight: 600; color: #fff; }
+.pick { display: flex; gap: 4px; }
+.pick button { font: 500 13px -apple-system, system-ui; color: #8A919C; background: none; border: 1px solid #23272E; border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+.pick button.on { color: #fff; border-color: #fff; }
+.top p { color: #6B727D; font-size: 12.5px; margin-left: auto; }
+.dir { display: none; padding: 28px 32px 56px; }
+.dir.on { display: block; }
+.dir-head { max-width: 1680px; margin: 0 auto 22px; display: flex; gap: 24px; align-items: baseline; flex-wrap: wrap; }
+.dir-head h2 { font-size: 22px; color: #fff; font-weight: 600; }
+.dir-head p { color: #8A919C; max-width: 760px; }
+.screens { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; }
+.screen-col { display: flex; flex-direction: column; gap: 10px; }
+.screen-col > span { font-size: 12.5px; color: #8A919C; }
+.screen-col > span b { color: #fff; font-weight: 600; }
+.phone { width: 390px; height: 844px; border-radius: 34px; overflow: hidden; display: flex; flex-direction: column; position: relative; box-shadow: 0 0 0 1px #2A2E35, 0 30px 60px -20px #000; }
+.sb { height: 47px; flex: none; display: flex; align-items: flex-end; justify-content: space-between; padding: 0 28px 8px; font: 600 15px -apple-system, system-ui; }
+.body { flex: 1; overflow-y: auto; scrollbar-width: none; }
+.body::-webkit-scrollbar { display: none; }
+svg { display: block; overflow: visible; }
+table { width: 100%; border-collapse: collapse; }
+
+/* =========================================================
+   01 PRECISION INSTRUMENTATION
+   dark graphite, graticules, monospace readouts, channel keys
+   ========================================================= */
+.p1 { --bg: #0E1012; --g1: #171A1D; --g2: #22262B; --tx: #E7E9EB; --t2: #A0A7AF; --t3: #6E767F; --ch1: #5AA9FF; --ch2: #FF9447; --ok: #7BD88F; --bad: #FF6B6B; background: var(--bg); color: var(--tx); font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
+.p1 .sb { color: var(--tx); }
+.p1 .status { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--g2); font-size: 12px; color: var(--t2); }
+.p1 .led { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.p1 .keys { margin-left: auto; display: flex; gap: 6px; }
+.p1 .key { border: 1px solid var(--g2); padding: 4px 8px; font-size: 12px; color: var(--t3); border-radius: 3px; }
+.p1 .key.on1 { color: var(--ch1); border-color: var(--ch1); background: #5AA9FF14; }
+.p1 .key.on2 { color: var(--ch2); border-color: var(--ch2); background: #FF944714; }
+.p1 .mod { padding: 14px 14px 16px; border-bottom: 1px solid var(--g2); }
+.p1 .mh { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; font: 600 14px -apple-system, system-ui; color: var(--tx); }
+.p1 .mh i { font: 400 12px ui-monospace, Menlo, monospace; color: var(--t3); font-style: normal; }
+.p1 .mh em { margin-left: auto; font: 400 12px ui-monospace, Menlo, monospace; color: var(--t3); font-style: normal; }
+.p1 .readouts { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--g2); }
+.p1 .ro { padding: 10px 12px; }
+.p1 .ro + .ro { border-left: 1px solid var(--g2); }
+.p1 .ro .ch { font-size: 12px; display: flex; justify-content: space-between; color: var(--t2); }
+.p1 .ro .v { font-size: 32px; font-weight: 300; letter-spacing: -1px; margin: 4px 0 2px; }
+.p1 .ro .v small { font-size: 13px; color: var(--t2); letter-spacing: 0; margin-left: 3px; }
+.p1 .ro .stats { font-size: 11.5px; color: var(--t3); line-height: 1.55; }
+.p1 .ro.hold .v { opacity: .55; }
+.p1 table td, .p1 table th { padding: 6px 0; text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.p1 table th { color: var(--t3); font-weight: 400; font-size: 12px; border-bottom: 1px solid var(--g2); }
+.p1 table td:first-child, .p1 table th:first-child { text-align: left; color: var(--t2); font-family: -apple-system, system-ui; font-size: 13px; }
+.p1 table th:first-child { font-size: 12px; color: var(--t3); }
+.p1 table tr + tr td { border-top: 1px solid var(--g1); }
+.p1 .c1 { color: var(--ch1); } .p1 .c2 { color: var(--ch2); } .p1 .dim { color: var(--t3); } .p1 .up { color: var(--ok); } .p1 .dn { color: var(--bad); }
+.p1 .nav { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px 10px 26px; border-top: 1px solid var(--g2); }
+.p1 .nav div { border: 1px solid var(--g2); border-radius: 3px; padding: 7px 0 6px; text-align: center; font: 500 12.5px -apple-system, system-ui; color: var(--t3); }
+.p1 .nav div b { display: block; font: 400 11px ui-monospace, Menlo, monospace; }
+.p1 .nav div.on { color: var(--tx); border-color: var(--tx); }
+.p1 .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--g2); }
+.p1 .kv div { padding: 8px 10px; border-bottom: 1px solid var(--g2); }
+.p1 .kv div:nth-child(odd) { border-right: 1px solid var(--g2); }
+.p1 .kv span { display: block; font: 12px -apple-system, system-ui; color: var(--t3); }
+.p1 .kv b { font-weight: 400; font-size: 13.5px; }
+.p1 .chips { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.p1 .hex { font-size: 12px; line-height: 1.7; color: var(--t2); white-space: pre; }
+.p1 .hex mark { background: #5AA9FF33; color: var(--tx); }
+.p1 .sel td { background: #FFFFFF0A; }
+.p1 .btnrow { display: flex; gap: 8px; margin-top: 12px; }
+.p1 .btn { flex: 1; text-align: center; border: 1px solid var(--g2); border-radius: 3px; padding: 10px 0; font: 600 13px -apple-system, system-ui; color: var(--t2); }
+.p1 .btn.go { border-color: var(--ok); color: var(--ok); }
+.p1 .steps div { display: grid; grid-template-columns: 26px 1fr 60px 64px; padding: 6px 0; font-size: 12.5px; border-top: 1px solid var(--g1); align-items: center; }
+.p1 .note { font: 12.5px/1.5 -apple-system, system-ui; color: var(--t3); }
+.p1 .tag { font: 11px ui-monospace, Menlo; color: var(--t3); border: 1px dashed var(--g2); padding: 1px 5px; border-radius: 3px; }
+
+/* =========================================================
+   02 MODERN MARKET TERMINAL
+   navy black, SF tabular figures, flashes, icon tab bar
+   ========================================================= */
+.p2 { --bg: #0A0E15; --s1: #10151E; --s2: #161C27; --ln: #1F2734; --tx: #E8ECF2; --t2: #94A0B4; --t3: #5F6A7E; --up: #1FC77E; --dn: #F2495C; --dart: #3D8BFF; --rust: #FF7A2F; --hi: #F5C451; background: var(--bg); color: var(--tx); font: 13px/1.35 -apple-system, "SF Pro Text", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.p2 .tape { flex: none; display: flex; gap: 18px; padding: 7px 14px; background: var(--s1); border-bottom: 1px solid var(--ln); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.p2 .tape b { font-weight: 600; color: var(--t2); margin-right: 5px; }
+.p2 .hdr { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--ln); }
+.p2 .hdr h3 { font-size: 17px; font-weight: 700; }
+.p2 .pill { display: flex; background: var(--s2); border-radius: 8px; padding: 2px; margin-left: auto; }
+.p2 .pill span { padding: 5px 12px; font-size: 12.5px; font-weight: 600; color: var(--t3); border-radius: 6px; }
+.p2 .pill span.d { background: var(--dart); color: #fff; }
+.p2 .pill span.r { background: var(--rust); color: #fff; }
+.p2 .conn { font-size: 12px; color: var(--up); display: flex; align-items: center; gap: 5px; }
+.p2 .conn::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--up); }
+.p2 .sec { padding: 12px 14px; border-bottom: 6px solid #070A10; }
+.p2 .sh { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.p2 .sh h4 { font-size: 14px; font-weight: 600; }
+.p2 .sh span { margin-left: auto; font-size: 12px; color: var(--t3); }
+.p2 .tabs { display: flex; gap: 2px; }
+.p2 .tabs span { font-size: 12px; font-weight: 600; color: var(--t3); padding: 4px 9px; border-radius: 5px; }
+.p2 .tabs span.on { background: var(--s2); color: var(--tx); }
+.p2 .quotes { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--ln); border-radius: 8px; overflow: hidden; }
+.p2 .q { background: var(--s1); padding: 10px 12px; }
+.p2 .q .n { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.p2 .q .n i { width: 8px; height: 8px; border-radius: 2px; }
+.p2 .q .v { font-size: 26px; font-weight: 700; margin: 6px 0 2px; letter-spacing: -.5px; }
+.p2 .q .v small { font-size: 13px; color: var(--t2); font-weight: 500; }
+.p2 .q .c { font-size: 12px; }
+.p2 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--ln); border-radius: 8px; overflow: hidden; }
+.p2 .tile { background: var(--s1); padding: 10px 12px; }
+.p2 .tile .l { font-size: 12px; color: var(--t2); }
+.p2 .tile .v { font-size: 17px; font-weight: 600; margin: 3px 0 6px; }
+.p2 .tile .v small { font-size: 12px; color: var(--t3); font-weight: 400; }
+.p2 table td, .p2 table th { padding: 6px 0; text-align: right; font-size: 13px; }
+.p2 table th { font-size: 11.5px; color: var(--t3); font-weight: 500; }
+.p2 table td:first-child, .p2 table th:first-child { text-align: left; }
+.p2 .up { color: var(--up); } .p2 .dn { color: var(--dn); } .p2 .t2 { color: var(--t2); } .p2 .t3 { color: var(--t3); } .p2 .cd { color: var(--dart); } .p2 .cr { color: var(--rust); }
+.p2 .fu { background: #1FC77E1C; } .p2 .fd { background: #F2495C1C; }
+.p2 .nav { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); padding: 6px 0 24px; border-top: 1px solid var(--ln); background: var(--s1); }
+.p2 .nav div { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; font-weight: 500; color: var(--t3); }
+.p2 .nav div.on { color: var(--tx); }
+.p2 .nav svg { width: 22px; height: 22px; }
+.p2 .chip { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 14px; background: var(--s2); color: var(--t2); }
+.p2 .chip.on { background: var(--tx); color: var(--bg); }
+.p2 .badge { font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 4px; letter-spacing: .2px; }
+.p2 .b-depth { background: #A78BFA22; color: #B9A4FF; } .p2 .b-quote { background: #3D8BFF22; color: #7CB0FF; } .p2 .b-ltp { background: #FFFFFF12; color: var(--t2); }
+.p2 .search { background: var(--s2); border-radius: 8px; padding: 8px 10px; color: var(--t3); font-size: 13px; margin-bottom: 10px; }
+.p2 .row-sel td { background: #F5C45114; }
+.p2 .row-sel td:first-child { box-shadow: inset 2px 0 var(--hi); }
+.p2 .tree div { display: grid; grid-template-columns: 22px 1fr auto; font-size: 12.5px; padding: 4px 0; border-top: 1px solid var(--ln); }
+.p2 .hex { font: 11.5px/1.7 ui-monospace, Menlo, monospace; color: var(--t2); white-space: pre; background: var(--s1); padding: 10px; border-radius: 8px; }
+.p2 .hex mark { background: #F5C45133; color: var(--tx); }
+.p2 .btn { background: var(--tx); color: var(--bg); text-align: center; font-weight: 700; padding: 11px 0; border-radius: 8px; }
+.p2 .field { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-top: 1px solid var(--ln); }
+.p2 .field:first-child { border: 0; }
+.p2 .illus { font-size: 11px; color: var(--hi); border: 1px solid #F5C45144; border-radius: 4px; padding: 1px 6px; }
+
+/* =========================================================
+   03 EDITORIAL TECHNICAL DASHBOARD
+   paper, serif numerals, generous space, direct labels
+   ========================================================= */
+.p3 { --bg: #F6F4EE; --ink: #16161A; --i2: #55524C; --i3: #8E8A82; --rl: #DFDAD0; --dart: #2453A6; --rust: #B9481B; --up: #1E7B4F; --dn: #B3261E; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, system-ui, sans-serif; }
+.p3 .sb { color: var(--ink); }
+.p3 .serif { font-family: "New York", ui-serif, "Iowan Old Style", Charter, Georgia, serif; font-variant-numeric: lining-nums tabular-nums; }
+.p3 .mast { flex: none; padding: 6px 22px 0; }
+.p3 .mast .line { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--i3); padding-bottom: 8px; border-bottom: 1px solid var(--ink); }
+.p3 .mast nav { display: flex; gap: 18px; padding: 10px 0 0; font-size: 14px; color: var(--i3); border-bottom: 1px solid var(--rl); }
+.p3 .mast nav span { padding-bottom: 9px; }
+.p3 .mast nav span.on { color: var(--ink); box-shadow: inset 0 -2px var(--ink); font-weight: 600; }
+.p3 .art { padding: 22px 22px 28px; }
+.p3 .kicker { font-size: 12.5px; color: var(--i3); margin-bottom: 8px; }
+.p3 h3 { font-size: 26px; line-height: 1.18; font-weight: 600; letter-spacing: -.3px; }
+.p3 .lede { color: var(--i2); margin-top: 10px; }
+.p3 .figs { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 26px; }
+.p3 .fig .v { font-size: 54px; line-height: 1; letter-spacing: -1.5px; }
+.p3 .fig .v small { font-size: 18px; letter-spacing: 0; color: var(--i2); }
+.p3 .fig .cap { font-size: 13px; color: var(--i2); margin-top: 6px; border-top: 2px solid; padding-top: 6px; }
+.p3 .div { height: 1px; background: var(--rl); margin: 26px 0; }
+.p3 h5 { font-size: 13px; color: var(--i3); font-weight: 600; margin-bottom: 12px; }
+.p3 dl { display: grid; grid-template-columns: 1fr auto auto; gap: 0 18px; }
+.p3 dt, .p3 dd { padding: 10px 0; border-top: 1px solid var(--rl); }
+.p3 dt { color: var(--i2); }
+.p3 dd { text-align: right; }
+.p3 .cd { color: var(--dart); } .p3 .cr { color: var(--rust); } .p3 .up { color: var(--up); } .p3 .dn { color: var(--dn); } .p3 .i3 { color: var(--i3); } .p3 .i2 { color: var(--i2); }
+.p3 .foot { font-size: 12.5px; color: var(--i3); line-height: 1.5; }
+.p3 .switch { display: inline-flex; border: 1px solid var(--ink); border-radius: 20px; overflow: hidden; vertical-align: middle; }
+.p3 .switch span { padding: 3px 12px; font-size: 13px; }
+.p3 .switch span.on { background: var(--ink); color: var(--bg); }
+.p3 table td, .p3 table th { padding: 9px 0; text-align: right; font-size: 14px; border-top: 1px solid var(--rl); }
+.p3 table th { font-size: 12.5px; color: var(--i3); font-weight: 500; border-top: 0; padding-top: 0; }
+.p3 table td:first-child, .p3 table th:first-child { text-align: left; }
+.p3 .bytes { display: flex; flex-wrap: wrap; gap: 12px 0; }
+.p3 .grp { display: flex; flex-direction: column; padding-right: 8px; }
+.p3 .grp .b { font: 13px ui-monospace, Menlo, monospace; letter-spacing: 1px; padding: 2px 0; border-bottom: 2px solid; }
+.p3 .grp .a { font-size: 11.5px; color: var(--i2); margin-top: 3px; }
+.p3 .btn { display: inline-block; background: var(--ink); color: var(--bg); padding: 11px 20px; border-radius: 24px; font-weight: 600; font-size: 14px; }
+.p3 .seg { display: flex; gap: 16px; font-size: 14px; color: var(--i3); }
+.p3 .seg b { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 5px; }
+.p3 .illus { font-size: 12px; color: var(--i3); font-style: italic; }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1>Dart vs Rust Lab · UI directions</h1>
+  <div class="pick">
+    <button class="on" data-d="d1">01 Precision Instrumentation</button>
+    <button data-d="d2">02 Market Terminal</button>
+    <button data-d="d3">03 Editorial</button>
+  </div>
+  <p>Static mockups. Every number is illustrative, except rows marked archived.</p>
+</div>
+
+<!-- ================================================================== -->
+<section class="dir on" id="d1">
+  <div class="dir-head"><h2>01 Precision Instrumentation</h2><p>A measurement instrument: two signal channels, graticule charts with stated scales, statistics on every readout, monospace numbers in strict columns.</p></div>
+  <div class="screens">
+
+    <div class="screen-col"><span><b>Engine</b> · live readouts</span>
+      <div class="phone p1"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="status"><span class="led"></span><span>LIVE 192.168.1.20:8080</span><div class="keys"><span class="key">CH1 Dart</span><span class="key on2">CH2 Rust</span></div></div>
+        <div class="body">
+          <div class="mod"><div class="mh"><i>1.1</i>Worker time per tick<em>400 ms gate</em></div>
+            <div class="readouts">
+              <div class="ro hold"><div class="ch"><span class="c1">CH1 Dart</span><span>hold 00:42</span></div><div class="v c1">4.58<small>µs</small></div><div class="stats">mean 4.61 · σ 0.31<br>min 4.12 · max 5.44</div></div>
+              <div class="ro"><div class="ch"><span class="c2">CH2 Rust</span><span class="up">live</span></div><div class="v c2">1.26<small>µs</small></div><div class="stats">mean 1.25 · σ 0.08<br>min 1.09 · max 1.47</div></div>
+            </div>
+            <p class="note" style="margin-top:10px">CH2 / CH1 = 0.27, so Rust needs 3.6× less worker time per tick.</p>
+          </div>
+          <div class="mod"><div class="mh"><i>1.2</i>History<em>1 µs/div · 6 s/div</em></div><div id="p1-scope"></div></div>
+          <div class="mod"><div class="mh"><i>1.3</i>Measurements<em>last gate each</em></div>
+            <table><tr><th>Parameter</th><th class="c1">CH1</th><th class="c2">CH2</th><th>CH2/CH1</th></tr>
+              <tr><td>Decode p50</td><td>2.0 µs</td><td>0.7 µs</td><td>0.35</td></tr>
+              <tr><td>Decode p95</td><td>11.8 µs</td><td>2.1 µs</td><td>0.18</td></tr>
+              <tr><td>Tick age p50</td><td>6.8 ms</td><td>6.7 ms</td><td>0.99</td></tr>
+              <tr><td>Throughput</td><td>201 /s</td><td>199 /s</td><td>0.99</td></tr>
+              <tr><td>Bandwidth</td><td>14.9 KB/s</td><td>14.7 KB/s</td><td>0.99</td></tr>
+              <tr><td>Process CPU</td><td>12.4 %</td><td>11.6 %</td><td>0.94</td></tr>
+              <tr><td>Memory RSS</td><td>142 MB</td><td>139 MB</td><td>0.98</td></tr>
+            </table></div>
+          <div class="mod"><div class="mh"><i>1.4</i>Worker activity<em>busy share per gate</em></div><div id="p1-duty"></div>
+            <p class="note" style="margin-top:8px">Busy 0.03 % of wall time. Each bar is one 400 ms gate.</p></div>
+        </div>
+        <div class="nav"><div class="on"><b>1</b>Engine</div><div><b>2</b>Market</div><div><b>3</b>Feed</div><div><b>4</b>Bench</div></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Market</b> · trading UI under load</span>
+      <div class="phone p1"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="status"><span class="led"></span><span>build 1.9 · raster 2.4 ms · 120 fps</span><div class="keys"><span class="key on2">CH2 Rust</span></div></div>
+        <div class="body">
+          <div class="mod"><div class="mh"><i>2.1</i>NIFTY DEC FUT<em>NFO 35001</em></div>
+            <div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:32px;font-weight:300;letter-spacing:-1px">24,412.35</span><span class="up">+62.35 +0.26%</span></div>
+            <div class="kv" style="margin-top:12px"><div><span>Prev close</span><b>24,350.00</b></div><div><span>Volume</span><b>8,41,275</b></div><div><span>Session high</span><b>24,431.10</b></div><div><span>Session low</span><b>24,387.55</b></div><div><span>Open interest</span><b>1,22,04,150</b></div><div><span>OI change</span><b class="up">+1.84 %</b></div></div>
+          </div>
+          <div class="mod"><div class="mh"><i>2.2</i>Price<em>1 s candles · 10 s/div</em></div><div id="p1-candles"></div></div>
+          <div class="mod"><div class="mh"><i>2.3</i>Depth<em>10 of 20 levels</em></div><div id="p1-depth"></div></div>
+          <div class="mod"><div class="mh"><i>2.4</i>Watchlist<em>QUOTE · 20</em></div><table id="p1-watch"></table></div>
+          <div class="mod"><div class="mh"><i>2.5</i>Trades<em>per frame</em></div><table id="p1-trades"></table></div>
+        </div>
+        <div class="nav"><div><b>1</b>Engine</div><div class="on"><b>2</b>Market</div><div><b>3</b>Feed</div><div><b>4</b>Bench</div></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Feed</b> · protocol analyzer</span>
+      <div class="phone p1"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="status"><span class="led"></span><span>LIVE 192.168.1.20:8080</span><div class="keys"><span class="key on2">CH2 Rust</span></div></div>
+        <div class="body">
+          <div class="mod"><div class="mh"><i>3.1</i>Connection</div>
+            <div class="kv"><div style="grid-column:1/3;border-right:0"><span>Endpoint</span><b>ws://192.168.1.20:8080/sahi/protobuf</b></div><div><span>Protocol</span><b>Protobuf proto3</b></div><div><span>Engine</span><b class="c2">Rust · prost</b></div><div><span>Subscribed</span><b>D1 · Q62 · L37</b></div><div><span>Uptime</span><b>03:16</b></div><div><span>Rate</span><b>199 msg/s</b></div><div><span>Bandwidth</span><b>14.7 KB/s</b></div><div><span>Messages</span><b>39,104</b></div><div><span>Errors</span><b>0</b></div></div></div>
+          <div class="mod"><div class="mh"><i>3.2</i>Capture<em>sampled ≤ 20/s</em></div>
+            <div class="chips"><span class="key on1">All</span><span class="key">Depth</span><span class="key">Quote</span><span class="key">LTP</span><span class="key">Instrument: any</span></div>
+            <table id="p1-stream"></table></div>
+          <div class="mod"><div class="mh"><i>3.3</i>Frame 811 · depth_tick<em>412 B</em></div><table id="p1-tree"></table></div>
+          <div class="mod"><div class="mh"><i>3.4</i>Payload<em>field 4 selected</em></div><div class="hex" id="p1-hex"></div></div>
+        </div>
+        <div class="nav"><div><b>1</b>Engine</div><div><b>2</b>Market</div><div class="on"><b>3</b>Feed</div><div><b>4</b>Bench</div></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Bench</b> · test sequence</span>
+      <div class="phone p1"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="status"><span class="led" style="background:#FF9447;box-shadow:0 0 6px #FF9447"></span><span>SEQUENCE 7 / 10 · 02:31</span><div class="keys"><span class="key on1">CH1</span><span class="key on2">CH2</span></div></div>
+        <div class="body">
+          <div class="mod"><div class="mh"><i>4.1</i>Setup</div>
+            <div class="kv"><div><span>Load</span><b>Heavy · 4,000/s</b></div><div><span>Gate</span><b>20 s per run</b></div><div><span>Rounds</span><b>5, order alternates</b></div><div><span>Warm-up</span><b>0.6 s</b></div></div>
+            <div class="btnrow"><span class="btn">Abort</span><span class="btn go">Running…</span></div></div>
+          <div class="mod"><div class="mh"><i>4.2</i>Sequence<em>est. 01:10 left</em></div><div class="steps" id="p1-steps"></div></div>
+          <div class="mod"><div class="mh"><i>4.3</i>Result<span class="tag" style="margin-left:auto">archived · iPhone 16 Pro</span></div>
+            <div class="readouts"><div class="ro"><div class="ch"><span class="c1">CH1 Dart</span><span>median</span></div><div class="v c1">4.59<small>µs</small></div></div><div class="ro"><div class="ch"><span class="c2">CH2 Rust</span><span>median</span></div><div class="v c2">1.24<small>µs</small></div></div></div>
+            <table style="margin-top:10px"><tr><th>Parameter</th><th class="c1">CH1</th><th class="c2">CH2</th><th>Ratio</th></tr>
+              <tr><td>Decode avg</td><td>3.38</td><td>0.74</td><td>4.57</td></tr><tr><td>Decode p95</td><td>12.0</td><td>2.00</td><td>6.00</td></tr><tr><td>Decode p99</td><td>34.0</td><td>9.00</td><td>3.78</td></tr><tr><td>Worker busy %</td><td>1.8</td><td>0.5</td><td>3.60</td></tr><tr><td>Ticks /s</td><td>4,000</td><td>4,000</td><td>1.00</td></tr><tr><td>Tick age p50 ms</td><td>6.7</td><td>6.7</td><td>1.00</td></tr></table></div>
+          <div class="mod"><div class="mh"><i>4.4</i>Decode distribution<em>log µs · illustrative shape</em></div><div id="p1-hist"></div></div>
+          <div class="mod"><div class="mh"><i>4.5</i>Findings</div><p class="note" style="color:var(--t2)">Rust (prost over FFI) needs 3.71× less worker time per tick than Dart (package:protobuf). Tick age at the UI is equal, at 6.7 ms. Library plus language, not language alone.</p></div>
+        </div>
+        <div class="nav"><div><b>1</b>Engine</div><div><b>2</b>Market</div><div><b>3</b>Feed</div><div class="on"><b>4</b>Bench</div></div>
+      </div></div>
+
+  </div>
+</section>
+
+<!-- ================================================================== -->
+<section class="dir" id="d2">
+  <div class="dir-head"><h2>02 Modern Market Terminal</h2><p>A trading terminal: engines quoted like instruments with tick-by-tick changes, a ticker tape, flashing cells, cumulative depth and a backtest-style benchmark report.</p></div>
+  <div class="screens">
+
+    <div class="screen-col"><span><b>Engine</b> · engines as tickers</span>
+      <div class="phone p2"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="tape" id="p2-tape1"></div>
+        <div class="hdr"><h3>Engines</h3><span class="conn">Live</span><div class="pill"><span>Dart</span><span class="r">Rust</span></div></div>
+        <div class="body">
+          <div class="sec"><div class="sh"><h4>Worker time per tick</h4><span class="illus">Illustrative</span></div>
+            <div class="quotes">
+              <div class="q"><div class="n"><i style="background:var(--dart)"></i>Dart<span class="t3" style="margin-left:auto;font-weight:400">last 00:42</span></div><div class="v">4.58<small> µs</small></div><div class="c t3">package:protobuf</div></div>
+              <div class="q"><div class="n"><i style="background:var(--rust)"></i>Rust<span class="up" style="margin-left:auto;font-weight:500">live</span></div><div class="v">1.26<small> µs</small></div><div class="c up">▼ 0.03 vs last window</div></div>
+            </div></div>
+          <div class="sec"><div class="sh"><h4>Latency</h4><div class="tabs" style="margin-left:auto"><span>15 s</span><span class="on">1 m</span><span>5 m</span></div></div><div id="p2-area"></div></div>
+          <div class="sec"><div class="sh"><h4>Runtime</h4><span>whole app process</span></div>
+            <div class="tiles">
+              <div class="tile"><div class="l">Throughput</div><div class="v">199 <small>ticks/s</small></div><div data-spark="1"></div></div>
+              <div class="tile"><div class="l">Bandwidth</div><div class="v">14.7 <small>KB/s</small></div><div data-spark="2"></div></div>
+              <div class="tile"><div class="l">CPU</div><div class="v">11.6 <small>% of a core</small></div><div data-spark="3"></div></div>
+              <div class="tile"><div class="l">Memory</div><div class="v">139 <small>MB RSS</small></div><div data-spark="4"></div></div>
+            </div></div>
+          <div class="sec"><div class="sh"><h4>Worker activity</h4><span>busy share, 60 s</span></div><div id="p2-heat"></div></div>
+        </div>
+        <div class="nav" data-nav="0"></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Market</b> · full trading screen</span>
+      <div class="phone p2"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="tape" id="p2-tape2"></div>
+        <div class="hdr" style="align-items:flex-start;flex-direction:column;gap:2px">
+          <div style="display:flex;width:100%;align-items:center;gap:8px"><h3>NIFTY DEC FUT</h3><span class="t3" style="font-size:12px">NFO</span><span class="t3" style="margin-left:auto;font-size:12px">frame 1.9 / 2.4 ms · 120 fps</span></div>
+          <div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:28px;font-weight:700;letter-spacing:-.5px">24,412.35</span><span class="up" style="font-weight:600">+62.35 (+0.26%)</span></div>
+        </div>
+        <div class="body">
+          <div class="sec" style="padding-bottom:8px"><div class="sh"><div class="tabs"><span class="on">1s</span><span>5s</span><span>15s</span></div><span>O 24,398.50 H 24,431.10 L 24,387.55</span></div><div id="p2-candles"></div></div>
+          <div class="sec"><div class="sh"><h4>Order book</h4><div class="tabs" style="margin-left:auto"><span class="on">Ladder</span><span>Depth</span></div></div>
+            <div style="display:flex;height:6px;border-radius:3px;overflow:hidden;margin-bottom:4px"><div style="width:51.6%;background:var(--up)"></div><div style="flex:1;background:var(--dn)"></div></div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px"><span class="up">Bids 4,12,500 · 51.6%</span><span class="dn">48.4% · 3,87,250 Asks</span></div>
+            <table id="p2-book"></table><div id="p2-cum" style="margin-top:10px"></div></div>
+          <div class="sec"><div class="sh"><h4>Stats</h4></div><div class="tiles" style="grid-template-columns:repeat(3,1fr)">
+            <div class="tile"><div class="l">Volume</div><div class="v" style="font-size:15px">8.41 L</div></div><div class="tile"><div class="l">OI</div><div class="v" style="font-size:15px">1.22 Cr</div></div><div class="tile"><div class="l">OI chg</div><div class="v up" style="font-size:15px">+1.84%</div></div>
+            <div class="tile"><div class="l">Prev close</div><div class="v" style="font-size:15px">24,350.00</div></div><div class="tile"><div class="l">Circuit</div><div class="v" style="font-size:15px">±10%</div></div><div class="tile"><div class="l">Spread</div><div class="v" style="font-size:15px">0.05</div></div></div></div>
+          <div class="sec"><div class="sh"><h4>Watchlist</h4><span>sorted by % change</span></div><table id="p2-watch"></table></div>
+          <div class="sec"><div class="sh"><h4>Time &amp; sales</h4></div><table id="p2-trades"></table></div>
+        </div>
+        <div class="nav" data-nav="1"></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Feed</b> · stream inspector</span>
+      <div class="phone p2"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="hdr"><h3>Feed</h3><span class="conn">Live 03:16</span><div class="pill"><span>Dart</span><span class="r">Rust</span></div></div>
+        <div class="body">
+          <div class="sec"><div style="font-size:12.5px" class="t2">ws://192.168.1.20:8080/sahi/protobuf · proto3 · prost</div>
+            <div class="tiles" style="grid-template-columns:repeat(4,1fr);margin-top:10px">
+              <div class="tile"><div class="l">Msg/s</div><div class="v" style="font-size:15px">199</div></div><div class="tile"><div class="l">KB/s</div><div class="v" style="font-size:15px">14.7</div></div><div class="tile"><div class="l">Total</div><div class="v" style="font-size:15px">39.1K</div></div><div class="tile"><div class="l">Errors</div><div class="v" style="font-size:15px">0</div></div></div></div>
+          <div class="sec"><div class="search">⌕  Filter by instrument</div>
+            <div style="display:flex;gap:6px;margin-bottom:10px"><span class="chip on">All</span><span class="chip">Depth 7%</span><span class="chip">Quote 61%</span><span class="chip">LTP 32%</span><span class="chip" style="margin-left:auto">❚❚</span></div>
+            <table id="p2-stream"></table></div>
+          <div class="sec"><div class="sh"><h4>#811 depth_tick</h4><span>412 B · 14:32:07.912</span></div>
+            <div class="tabs" style="margin-bottom:8px"><span class="on">Decoded</span><span>Hex</span><span>Both</span></div>
+            <div class="tree" id="p2-tree"></div>
+            <div class="hex" id="p2-hex" style="margin-top:10px"></div></div>
+        </div>
+        <div class="nav" data-nav="2"></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Bench</b> · backtest-style report</span>
+      <div class="phone p2"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="hdr"><h3>Benchmark</h3><span class="t3" style="font-size:12px;margin-left:auto">Archived run</span></div>
+        <div class="body">
+          <div class="sec"><div class="field"><span class="t2">Load</span><div class="tabs"><span>Normal</span><span class="on">Heavy</span></div></div><div class="field"><span class="t2">Run length</span><div class="tabs"><span>10s</span><span class="on">20s</span><span>30s</span><span>60s</span></div></div><div class="field"><span class="t2">Rounds</span><div class="tabs"><span>1</span><span>3</span><span class="on">5</span></div></div>
+            <div class="btn" style="margin-top:10px">Run benchmark · ~3 min</div></div>
+          <div class="sec"><div class="sh"><h4>Summary</h4><span>median of 5 rounds</span></div>
+            <div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:30px;font-weight:700" class="cr">3.71×</span><span class="t2">less worker time per tick with Rust</span></div>
+            <table style="margin-top:10px"><tr><th>Metric</th><th class="cd">Dart</th><th class="cr">Rust</th><th>Δ</th></tr>
+              <tr><td>Worker / tick</td><td>4.59 µs</td><td>1.24 µs</td><td class="up">−73%</td></tr><tr><td>Decode avg</td><td>3.38 µs</td><td>0.74 µs</td><td class="up">−78%</td></tr><tr><td>Decode p99</td><td>34.0 µs</td><td>9.00 µs</td><td class="up">−74%</td></tr><tr><td>Worker busy</td><td>1.8%</td><td>0.5%</td><td class="up">−72%</td></tr><tr><td>Ticks/s</td><td>4,000</td><td>4,000</td><td class="t3">0%</td></tr><tr><td>Tick age p50</td><td>6.7 ms</td><td>6.7 ms</td><td class="t3">0%</td></tr><tr><td>UI apply</td><td>23.6 µs</td><td>23.8 µs</td><td class="t3">+1%</td></tr></table></div>
+          <div class="sec"><div class="sh"><h4>Decode distribution</h4><span class="illus">Illustrative shape</span></div><div id="p2-hist"></div></div>
+          <div class="sec"><div class="sh"><h4>Runs</h4><span>iPhone 16 Pro · 2026-12-16</span></div><table id="p2-runs"></table></div>
+        </div>
+        <div class="nav" data-nav="3"></div>
+      </div></div>
+
+  </div>
+</section>
+
+<!-- ================================================================== -->
+<section class="dir" id="d3">
+  <div class="dir-head"><h2>03 Editorial Technical Dashboard</h2><p>A technical report you can read: a sentence states each finding, serif figures carry the numbers, charts label their lines directly, and footnotes say where the data comes from.</p></div>
+  <div class="screens">
+
+    <div class="screen-col"><span><b>Engine</b> · the live story</span>
+      <div class="phone p3"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="mast"><div class="line"><span>Dart vs Rust · Live</span><span>14:32 IST</span></div><nav><span class="on">Engine</span><span>Market</span><span>Feed</span><span>Results</span></nav></div>
+        <div class="body"><div class="art">
+          <div class="kicker">Reading the feed with <span class="switch"><span>Dart</span><span class="on">Rust</span></span></div>
+          <h3 class="serif">Rust spends 1.26 µs on each tick, 3.6 times less than Dart.</h3>
+          <p class="lede">Both engines see the same 199 ticks a second. The time saved is worker time; the screen receives each tick equally fast.</p>
+          <div class="figs">
+            <div class="fig"><div class="v serif cd">4.58<small> µs</small></div><div class="cap" style="border-color:var(--dart)">Dart, last reading 42 s ago</div></div>
+            <div class="fig"><div class="v serif cr">1.26<small> µs</small></div><div class="cap" style="border-color:var(--rust)">Rust, now</div></div>
+          </div>
+          <div class="div"></div>
+          <h5>Worker time per tick, last minute</h5><div id="p3-line"></div>
+          <div class="div"></div>
+          <h5>The rest of the picture</h5>
+          <dl><dt></dt><dd class="cd" style="border:0;padding-top:0;font-size:13px">Dart</dd><dd class="cr" style="border:0;padding-top:0;font-size:13px">Rust</dd>
+            <dt>Throughput</dt><dd class="serif">201/s</dd><dd class="serif">199/s</dd>
+            <dt>Tick age</dt><dd class="serif">6.8 ms</dd><dd class="serif">6.7 ms</dd>
+            <dt>Worker busy</dt><dd class="serif">0.09%</dd><dd class="serif">0.03%</dd>
+            <dt>Process CPU</dt><dd class="serif">12.4%</dd><dd class="serif">11.6%</dd>
+            <dt>Memory</dt><dd class="serif">142 MB</dd><dd class="serif">139 MB</dd></dl>
+          <p class="foot" style="margin-top:22px">Illustrative values. Live readings are 400 ms windows; CPU and memory cover the whole app.</p>
+        </div></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Market</b> · calm but complete</span>
+      <div class="phone p3"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="mast"><div class="line"><span>Frame 1.9 ms · 120 fps · Rust</span><span>14:32 IST</span></div><nav><span>Engine</span><span class="on">Market</span><span>Feed</span><span>Results</span></nav></div>
+        <div class="body"><div class="art">
+          <div class="kicker">NIFTY December future · NFO</div>
+          <div style="display:flex;align-items:baseline;gap:12px"><span class="serif" style="font-size:46px;letter-spacing:-1px">24,412.35</span></div>
+          <div class="up" style="font-size:15px">+62.35 · +0.26% today</div>
+          <div style="margin-top:18px" id="p3-candles"></div>
+          <div class="div"></div>
+          <h5>Order book, best ten</h5><table id="p3-book"></table>
+          <div class="div"></div>
+          <h5>Session</h5>
+          <dl style="grid-template-columns:1fr auto"><dt>Previous close</dt><dd class="serif">24,350.00</dd><dt>Range</dt><dd class="serif">24,387.55 – 24,431.10</dd><dt>Volume</dt><dd class="serif">8,41,275</dd><dt>Open interest</dt><dd class="serif">1,22,04,150 <span class="up">+1.84%</span></dd></dl>
+          <div class="div"></div>
+          <h5>Watchlist</h5><table id="p3-watch"></table>
+          <div class="div"></div>
+          <h5>Last trades</h5><table id="p3-trades"></table>
+        </div></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Feed</b> · a frame, annotated</span>
+      <div class="phone p3"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="mast"><div class="line"><span>Connected 03:16</span><span>14:32 IST</span></div><nav><span>Engine</span><span>Market</span><span class="on">Feed</span><span>Results</span></nav></div>
+        <div class="body"><div class="art">
+          <h3 class="serif" style="font-size:22px">199 messages a second arrive over one Protobuf WebSocket.</h3>
+          <p class="lede">ws://192.168.1.20:8080/sahi/protobuf, read by Rust (prost). 100 instruments: one in depth, 62 in quote, 37 in LTP. 39,104 messages so far, no errors.</p>
+          <div class="figs" style="grid-template-columns:repeat(3,1fr);gap:12px"><div class="fig"><div class="v serif" style="font-size:32px">199</div><div class="cap" style="border-color:var(--ink)">messages/s</div></div><div class="fig"><div class="v serif" style="font-size:32px">14.7</div><div class="cap" style="border-color:var(--ink)">KB/s</div></div><div class="fig"><div class="v serif" style="font-size:32px">0</div><div class="cap" style="border-color:var(--ink)">errors</div></div></div>
+          <div class="div"></div>
+          <h5>Specimen: frame 811, a depth tick, 412 bytes</h5>
+          <div class="bytes" id="p3-bytes"></div>
+          <p class="foot" style="margin-top:12px">First 22 bytes shown. Then 20 bid and 20 ask levels, 13 bytes each.</p>
+          <div class="div"></div>
+          <div style="display:flex;align-items:baseline"><h5 style="margin:0">Stream</h5><div class="seg" style="margin-left:auto;font-size:13px"><b>All</b><span>Depth</span><span>Quote</span><span>LTP</span></div></div>
+          <table id="p3-stream" style="margin-top:10px"></table>
+          <p class="foot" style="margin-top:16px">Up to 20 frames a second are sampled for this page and decoded again for display. The engine path is unchanged.</p>
+        </div></div>
+      </div></div>
+
+    <div class="screen-col"><span><b>Results</b> · the report</span>
+      <div class="phone p3"><div class="sb"><span>9:41</span><span>5G 100%</span></div>
+        <div class="mast"><div class="line"><span>Archived run · iPhone 16 Pro</span><span>16 Dec 2026</span></div><nav><span>Engine</span><span>Market</span><span>Feed</span><span class="on">Results</span></nav></div>
+        <div class="body"><div class="art">
+          <div class="kicker">Finding</div>
+          <h3 class="serif">Rust needs 3.71× less worker time per tick. The screen does not notice.</h3>
+          <p class="lede">Median of five rounds at 4,000 ticks a second. Tick age when applied is 6.7 ms for both, because the UI applies one delta per frame either way.</p>
+          <div style="margin-top:22px" id="p3-bars"></div>
+          <div class="div"></div>
+          <h5>Method</h5>
+          <dl style="grid-template-columns:1fr auto"><dt>Load</dt><dd><div class="seg"><span>Normal</span><b>Heavy</b></div></dd><dt>Run length</dt><dd><div class="seg"><span>10 s</span><b>20 s</b><span>60 s</span></div></dd><dt>Rounds</dt><dd><div class="seg"><span>1</span><span>3</span><b>5</b></div></dd></dl>
+          <div style="margin-top:18px;display:flex;align-items:center;gap:14px"><span class="btn">Run again</span><span class="i3" style="font-size:13px">About 3 minutes</span></div>
+          <div class="div"></div>
+          <h5>Medians</h5>
+          <table><tr><th></th><th class="cd">Dart</th><th class="cr">Rust</th><th>Ratio</th></tr>
+            <tr><td>Decode, average</td><td class="serif">3.38 µs</td><td class="serif">0.74 µs</td><td class="serif">4.6×</td></tr><tr><td>Decode, p95</td><td class="serif">12.0 µs</td><td class="serif">2.00 µs</td><td class="serif">6.0×</td></tr><tr><td>Decode, p99</td><td class="serif">34.0 µs</td><td class="serif">9.00 µs</td><td class="serif">3.8×</td></tr><tr><td>Worker busy</td><td class="serif">1.8%</td><td class="serif">0.5%</td><td class="serif">3.6×</td></tr><tr><td>Tick age, p95</td><td class="serif">8.3 ms</td><td class="serif">8.3 ms</td><td class="serif">1.0×</td></tr></table>
+          <div class="div"></div>
+          <h5>How decode times spread</h5><div id="p3-hist"></div>
+          <p class="illus" style="margin-top:8px">Shape illustrative; the archive keeps percentiles only.</p>
+          <p class="foot" style="margin-top:22px">Library plus language: prost over FFI against package:protobuf. Source: results/2026-12-16T00-11_iphone-16-pro_rust-vs-dart.</p>
+        </div></div>
+      </div></div>
+
+  </div>
+</section>
+
+<script>
+// --- direction switcher
+document.querySelectorAll('.pick button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.pick button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.dir').forEach(d => d.classList.toggle('on', d.id === b.dataset.d));
+});
+
+// --- illustrative sample data, deterministic
+let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+const $ = id => document.getElementById(id);
+const inr = (v, d = 2) => v.toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
+const T = (x, y, s, o = {}) => `<text x="${x}" y="${y}" fill="${o.c || '#888'}" font-size="${o.s || 11}" text-anchor="${o.a || 'start'}" font-family="${o.f || 'ui-monospace, Menlo, monospace'}" ${o.w ? `font-weight="${o.w}"` : ''}>${s}</text>`;
+const svg = (w, h, inner) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${inner}</svg>`;
+const path = (pts) => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+
+const HIST = []; for (let i = 0; i < 150; i++) HIST.push(i < 90 ? 4.6 + (rnd() - .5) * .9 + (rnd() > .95 ? .8 : 0) : 1.25 + (rnd() - .5) * .3);
+const CANDLES = []; { let p = 24390; for (let i = 0; i < 60; i++) { const o = p, c = o + (rnd() - .46) * 5, h = Math.max(o, c) + rnd() * 2.5, l = Math.min(o, c) - rnd() * 2.5; CANDLES.push({ o, h, l, c, v: 200 + rnd() * 900 }); p = c; } }
+const WATCH = [['RELIANCE', 1291.40, .84], ['HDFCBANK', 1748.15, -.42], ['ICICIBANK', 1302.60, 1.12], ['INFY', 1897.25, -.91], ['TCS', 4186.70, .23], ['BHARTIARTL', 1627.05, 1.48], ['ITC', 471.85, -.17], ['SBIN', 846.30, .61], ['LT', 3712.40, -1.06], ['KOTAKBANK', 1771.90, .37]];
+const BOOK = Array.from({ length: 10 }, (_, i) => ({ b: 24412.30 - i * .05, bq: Math.round(5 + rnd() * 70) * 75, bo: Math.round(2 + rnd() * 30), a: 24412.35 + i * .05, aq: Math.round(5 + rnd() * 70) * 75, ao: Math.round(2 + rnd() * 30) }));
+const TRADES = Array.from({ length: 7 }, (_, i) => ({ t: `14:32:0${7 - Math.floor(i / 2)}.${String(912 - i * 131).padStart(3, '0')}`, p: 24412.35 - (rnd() - .5) * .4, q: Math.round(1 + rnd() * 12) * 75, up: rnd() > .45 }));
+const STREAM = [[811, 'depth', 'NIFTY DEC FUT', 412], [810, 'quote', 'RELIANCE', 61], [809, 'quote', 'NIFTY 24400 CE', 64], [808, 'ltp', 'NIFTY 50', 22], [807, 'quote', 'HDFCBANK', 60], [806, 'quote', 'NIFTY 24350 PE', 63], [805, 'ltp', 'TATAMOTORS', 27], [804, 'quote', 'INFY', 59]];
+const FIELDS = [[1, 'instrument_id', '35001'], [2, 'exchange_segment', 'NFO'], [3, 'instrument_type', 'INDEX_FUT'], [4, 'last_trade_price', '2441235'], [5, 'last_trade_time', '…727912'], [6, 'volume_today', '841275'], [10, 'open_interest', '12204150'], [11, 'best_buys', '20 levels'], [12, 'best_sells', '20 levels'], [13, 'total_buy_qty', '412500']];
+const BYTES = [0x22, 0x9c, 0x03, 0x08, 0xb9, 0x91, 0x02, 0x10, 0x03, 0x18, 0x04, 0x20, 0xb3, 0x80, 0x95, 0x01, 0x28, 0xa8, 0xf6, 0xa3, 0xe5, 0xb1, 0x33, 0x30, 0xfb, 0xab, 0x33, 0x38, 0xa4, 0xbe, 0xa3, 0x01]; while (BYTES.length < 64) BYTES.push(Math.floor(rnd() * 256));
+const RUNS = [[1, 'Dart', 5.28], [1, 'Rust', 1.24], [2, 'Rust', 1.17], [2, 'Dart', 4.59], [3, 'Dart', 4.57], [3, 'Rust', 1.31], [4, 'Rust', 1.34], [4, 'Dart', 4.80], [5, 'Dart', 4.46], [5, 'Rust', 1.23]];
+const dist = (m, s) => Array.from({ length: 22 }, (_, i) => Math.exp(-((i - m) ** 2) / (2 * s * s)));
+const DD = dist(10, 2.6), DR = dist(4.5, 2.1);
+const hexRows = (hl) => { let o = ''; for (let r = 0; r < 64; r += 16) { o += r.toString(16).padStart(4, '0') + '  ' + BYTES.slice(r, r + 16).map((b, i) => { const s = b.toString(16).padStart(2, '0'); const k = r + i; return (k >= hl[0] && k < hl[1] ? `<mark>${s}</mark>` : s) + (i === 7 ? '  ' : ' '); }).join('') + '\n'; } return o.trimEnd(); };
+
+// ========== 01 precision instrumentation ==========
+(() => {
+  const C = { g1: '#171A1D', g2: '#22262B', t2: '#A0A7AF', t3: '#6E767F', ch1: '#5AA9FF', ch2: '#FF9447', ok: '#7BD88F', bad: '#FF6B6B', tx: '#E7E9EB' };
+  const grat = (W, H, cols, rows) => { let o = ''; for (let i = 0; i <= cols; i++) o += `<line x1="${i * W / cols}" x2="${i * W / cols}" y1="0" y2="${H}" stroke="${i % cols ? C.g1 : C.g2}"/>`; for (let j = 0; j <= rows; j++) o += `<line y1="${j * H / rows}" y2="${j * H / rows}" x1="0" x2="${W}" stroke="${j % rows ? C.g1 : C.g2}"/>`; for (let i = 1; i < cols; i++) for (let k = 1; k < 5; k++) o += `<line x1="${i * W / cols}" x2="${i * W / cols}" y1="${H / 2 + (k - 2.5) * H / rows / 5 * 1}" y2="${H / 2 + (k - 2.5) * H / rows / 5 + 1}" stroke="${C.g2}"/>`; o += `<line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="${C.g2}" stroke-dasharray="1 3"/>`; return o; };
+  // scope
+  { const W = 362, H = 160, y = v => H - v / 8 * H; const a = [], b = []; HIST.forEach((v, i) => (i < 90 ? a : b).push([i / 149 * W, y(v)])); b.unshift(a[a.length - 1]);
+    $('p1-scope').innerHTML = svg(W, H + 18, grat(W, H, 10, 8) + `<path d="${path(a)}" fill="none" stroke="${C.ch1}" stroke-width="1.3"/><path d="${path(b)}" fill="none" stroke="${C.ch2}" stroke-width="1.3"/>`
+      + `<line x1="${W * .6}" x2="${W * .6}" y1="0" y2="${H}" stroke="${C.tx}" stroke-dasharray="3 3"/>` + T(W * .6 + 4, 12, 'switch', { c: C.t2 }) + T(2, 12, '8 µs', { c: C.t3 }) + T(2, H + 14, '−60 s', { c: C.t3 }) + T(W, H + 14, '0 s', { c: C.t3, a: 'end' })
+      + T(W - 4, y(1.25) - 6, 'CH2 1.26', { c: C.ch2, a: 'end' }) + T(4, y(4.6) - 8, 'CH1 4.58', { c: C.ch1 })); }
+  // duty
+  { const W = 362, H = 34; let o = ''; HIST.slice(-90).forEach((v, i) => { const h = Math.max(2, (i < 30 ? v * 2.2 : v * 2.4)); o += `<rect x="${i * W / 90}" y="${H - h}" width="${W / 90 - 1}" height="${h}" fill="${i < 30 ? C.ch1 : C.ch2}" opacity=".8"/>`; }); $('p1-duty').innerHTML = svg(W, H, o + `<line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="${C.g2}"/>`); }
+  // candles
+  { const W = 362, H = 170, hi = Math.max(...CANDLES.map(c => c.h)), lo = Math.min(...CANDLES.map(c => c.l)), y = v => 4 + (hi - v) / (hi - lo) * (H - 8), cw = W / 60; let o = grat(W, H, 6, 6);
+    CANDLES.forEach((c, i) => { const x = i * cw + cw / 2, col = c.c >= c.o ? C.ok : C.bad; o += `<line x1="${x}" x2="${x}" y1="${y(c.h)}" y2="${y(c.l)}" stroke="${col}"/><rect x="${x - cw * .3}" y="${y(Math.max(c.o, c.c))}" width="${cw * .6}" height="${Math.max(1, Math.abs(y(c.o) - y(c.c)))}" fill="none" stroke="${col}"/>`; });
+    o += T(W - 2, 12, inr(hi), { c: C.t3, a: 'end' }) + T(W - 2, H - 4, inr(lo), { c: C.t3, a: 'end' }) + T(2, H + 14, '14:31:07', { c: C.t3 }) + T(W, H + 14, '14:32:07', { c: C.t3, a: 'end' });
+    $('p1-candles').innerHTML = svg(W, H + 18, o); }
+  // depth mirrored
+  { const W = 362, r = 16, mx = Math.max(...BOOK.flatMap(b => [b.bq, b.aq])); let o = ''; const mid = W / 2;
+    BOOK.forEach((b, i) => { const yy = i * r; o += `<rect x="${mid - 52 - b.bq / mx * (mid - 60)}" y="${yy + 3}" width="${b.bq / mx * (mid - 60)}" height="${r - 6}" fill="#7BD88F" opacity=".18"/><rect x="${mid + 52}" y="${yy + 3}" width="${b.aq / mx * (mid - 60)}" height="${r - 6}" fill="#FF6B6B" opacity=".18"/>`
+      + T(2, yy + 12, b.bq.toLocaleString('en-IN'), { c: C.t2 }) + T(mid - 4, yy + 12, b.b.toFixed(2), { c: C.ok, a: 'end' }) + T(mid + 4, yy + 12, b.a.toFixed(2), { c: C.bad }) + T(W - 2, yy + 12, b.aq.toLocaleString('en-IN'), { c: C.t2, a: 'end' }); });
+    $('p1-depth').innerHTML = svg(W, r * 10, o + `<line x1="${mid}" x2="${mid}" y1="0" y2="${r * 10}" stroke="${C.g2}"/>`); }
+  $('p1-watch').innerHTML = '<tr><th>Symbol</th><th>LTP</th><th>Chg %</th><th>Vol</th></tr>' + WATCH.map(([s, p, c]) => `<tr><td>${s}</td><td>${inr(p)}</td><td class="${c >= 0 ? 'up' : 'dn'}">${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(2)}</td><td class="dim">${(rnd() * 40 + 3).toFixed(1)}L</td></tr>`).join('');
+  $('p1-trades').innerHTML = '<tr><th>Time</th><th>Price</th><th>Qty</th></tr>' + TRADES.slice(0, 5).map(t => `<tr><td class="dim" style="font-family:ui-monospace,Menlo">${t.t}</td><td class="${t.up ? 'up' : 'dn'}">${inr(t.p)}</td><td>${t.q}</td></tr>`).join('');
+  $('p1-stream').innerHTML = '<tr><th>No.</th><th style="text-align:left;padding-left:10px">Type</th><th style="text-align:left">Instrument</th><th>Len</th></tr>' + STREAM.map(([n, t, s, l], i) => `<tr class="${i ? '' : 'sel'}"><td class="dim" style="font-family:ui-monospace,Menlo">${n}</td><td style="text-align:left;padding-left:10px" class="${t === 'depth' ? 'c1' : t === 'quote' ? '' : 'dim'}">${t}</td><td style="text-align:left">${s}</td><td>${l}</td></tr>`).join('');
+  $('p1-tree').innerHTML = '<tr><th>#</th><th style="text-align:left;padding-left:10px">Field</th><th>Value</th></tr>' + FIELDS.map(([n, f, v]) => `<tr class="${n === 4 ? 'sel' : ''}"><td class="dim" style="font-family:ui-monospace,Menlo">${n}</td><td style="text-align:left;padding-left:10px;font-family:ui-monospace,Menlo">${f}</td><td>${v}</td></tr>`).join('');
+  $('p1-hex').innerHTML = hexRows([11, 16]);
+  const st = [['1', 'Dart', 'done', '4.46'], ['1', 'Rust', 'done', '1.23'], ['2', 'Rust', 'done', '1.17'], ['2', 'Dart', 'done', '4.59'], ['3', 'Dart', 'done', '4.57'], ['3', 'Rust', 'done', '1.31'], ['4', 'Rust', '62 %', '1.34'], ['4', 'Dart', 'wait', '–'], ['5', 'Dart', 'wait', '–'], ['5', 'Rust', 'wait', '–']];
+  $('p1-steps').innerHTML = st.map(([r, e, s, v]) => `<div><span class="dim">${r}</span><span class="${e === 'Dart' ? 'c1' : 'c2'}">${e === 'Dart' ? 'CH1' : 'CH2'} ${e}</span><span class="${s === 'done' ? 'up' : s === 'wait' ? 'dim' : 'c2'}">${s}</span><span style="text-align:right">${v === '–' ? '<span class=dim>–</span>' : v + ' µs'}</span></div>`).join('');
+  { const W = 362, H = 130, mx = Math.max(...DD, ...DR), bw = W / 22; let o = grat(W, H, 11, 4); const step = (a, col) => { const pts = []; a.forEach((v, i) => { pts.push([i * bw, H - v / mx * H * .9], [(i + 1) * bw, H - v / mx * H * .9]); }); return `<path d="${path(pts)}" fill="none" stroke="${col}" stroke-width="1.3"/>`; };
+    o += step(DD, C.ch1) + step(DR, C.ch2); [[4.5, C.ch2, 'p50'], [10, C.ch1, 'p50']].forEach(([i, c, l]) => o += `<line x1="${(i + .5) * bw}" x2="${(i + .5) * bw}" y1="0" y2="${H}" stroke="${c}" stroke-dasharray="2 2"/>` + T((i + .5) * bw + 3, 12, l, { c }));
+    ['0.25', '1', '4', '16', '64'].forEach((t, i) => o += T(i * W / 4, H + 14, t, { c: C.t3, a: i === 0 ? 'start' : i === 4 ? 'end' : 'middle' })); $('p1-hist').innerHTML = svg(W, H + 18, o); }
+})();
+
+// ========== 02 market terminal ==========
+(() => {
+  const C = { ln: '#1F2734', t2: '#94A0B4', t3: '#5F6A7E', up: '#1FC77E', dn: '#F2495C', dart: '#3D8BFF', rust: '#FF7A2F', tx: '#E8ECF2', hi: '#F5C451' };
+  const tape = [['NIFTY', '24,388.90', '+0.16%', 1], ['BANKNIFTY', '52,214.35', '−0.08%', 0], ['SENSEX', '80,301.12', '+0.21%', 1], ['RELIANCE', '1,291.40', '+0.84%', 1], ['INFY', '1,897.25', '−0.91%', 0]];
+  ['p2-tape1', 'p2-tape2'].forEach(id => $(id).innerHTML = tape.map(([n, p, c, u]) => `<span><b>${n}</b>${p} <span class="${u ? 'up' : 'dn'}">${c}</span></span>`).join(''));
+  const icons = ['<path d="M4 17a8 8 0 1 1 16 0" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 17l4-6" stroke="currentColor" stroke-width="1.6"/>', '<path d="M6 5v14M12 3v18M18 7v10" stroke="currentColor" stroke-width="1.6"/><rect x="4.5" y="8" width="3" height="6" fill="currentColor"/><rect x="10.5" y="6" width="3" height="9" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="16.5" y="9" width="3" height="5" fill="currentColor"/>', '<path d="M4 7h16M4 12h10M4 17h13" stroke="currentColor" stroke-width="1.6"/>', '<path d="M9 3h6M10 3v6l-5 10h14l-5-10V3" fill="none" stroke="currentColor" stroke-width="1.6"/>'];
+  const labels = ['Engines', 'Market', 'Feed', 'Benchmark'];
+  document.querySelectorAll('.p2 [data-nav]').forEach(n => n.innerHTML = labels.map((l, i) => `<div class="${+n.dataset.nav === i ? 'on' : ''}"><svg viewBox="0 0 24 24">${icons[i]}</svg>${l}</div>`).join(''));
+  // area
+  { const W = 362, H = 150, y = v => H - 16 - v / 6 * (H - 26); let o = ''; [0, 2, 4, 6].forEach(v => o += `<line x1="0" x2="${W - 34}" y1="${y(v)}" y2="${y(v)}" stroke="${C.ln}"/>` + T(W, y(v) + 4, v + ' µs', { c: C.t3, a: 'end', f: '-apple-system, system-ui' }));
+    const X = i => i / 149 * (W - 40), a = HIST.slice(0, 91).map((v, i) => [X(i), y(v)]), b = HIST.slice(90).map((v, i) => [X(i + 90), y(v)]);
+    o += `<path d="${path(a)} L${a[a.length - 1][0]} ${y(0)} L0 ${y(0)}Z" fill="${C.dart}" opacity=".14"/><path d="${path(a)}" fill="none" stroke="${C.dart}" stroke-width="1.5"/>`;
+    o += `<path d="${path(b)} L${X(149)} ${y(0)} L${X(90)} ${y(0)}Z" fill="${C.rust}" opacity=".16"/><path d="${path(b)}" fill="none" stroke="${C.rust}" stroke-width="1.5"/>`;
+    o += `<line x1="${X(120)}" x2="${X(120)}" y1="0" y2="${y(0)}" stroke="${C.t2}" stroke-dasharray="2 3"/><rect x="${X(120) - 46}" y="2" width="92" height="20" rx="4" fill="#161C27" stroke="${C.ln}"/>` + T(X(120), 16, '14:31:36 · 1.27 µs', { c: C.tx, a: 'middle', s: 11, f: '-apple-system, system-ui' });
+    o += `<rect x="${W - 36}" y="${y(1.26) - 9}" width="36" height="18" rx="3" fill="${C.rust}"/>` + T(W - 18, y(1.26) + 4, '1.26', { c: '#fff', a: 'middle', s: 11, f: '-apple-system, system-ui', w: 700 });
+    $('p2-area').innerHTML = svg(W, H, o); }
+  document.querySelectorAll('.p2 [data-spark]').forEach((e, k) => { const W = 150, H = 26; const pts = Array.from({ length: 30 }, (_, i) => [i / 29 * W, H / 2 + (k === 3 ? (rnd() - .5) * 3 : Math.sin(i / 3 + k) * 6 + (rnd() - .5) * 6)]); e.innerHTML = svg(W, H, `<path d="${path(pts)}" fill="none" stroke="${C.t2}" stroke-width="1.2"/>`); });
+  { const W = 362, n = 60, cw = W / n; let o = ''; for (let i = 0; i < n; i++) { const v = i < 36 ? .55 + rnd() * .35 : .12 + rnd() * .12; o += `<rect x="${i * cw}" y="0" width="${cw - 1}" height="22" fill="${i < 36 ? C.dart : C.rust}" opacity="${v}"/>`; } o += T(0, 38, '−60 s', { c: C.t3, f: '-apple-system, system-ui' }) + T(W, 38, 'now', { c: C.t3, a: 'end', f: '-apple-system, system-ui' }) + T(W * .6, 38, 'switched to Rust', { c: C.t2, a: 'middle', f: '-apple-system, system-ui' }); $('p2-heat').innerHTML = svg(W, 42, o); }
+  // candles + volume
+  { const W = 362, H = 180, VH = 34, R = 58, hi = Math.max(...CANDLES.map(c => c.h)), lo = Math.min(...CANDLES.map(c => c.l)), y = v => 4 + (hi - v) / (hi - lo) * (H - VH - 14), cw = (W - R) / 60, vm = Math.max(...CANDLES.map(c => c.v)); let o = '';
+    for (let k = 0; k < 4; k++) { const v = lo + (hi - lo) * k / 3; o += `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${C.ln}"/>` + T(W, y(v) + 4, inr(v), { c: C.t3, a: 'end', f: '-apple-system, system-ui' }); }
+    CANDLES.forEach((c, i) => { const x = i * cw + cw / 2, col = c.c >= c.o ? C.up : C.dn; o += `<line x1="${x}" x2="${x}" y1="${y(c.h)}" y2="${y(c.l)}" stroke="${col}"/><rect x="${x - cw * .35}" y="${y(Math.max(c.o, c.c))}" width="${cw * .7}" height="${Math.max(1, Math.abs(y(c.o) - y(c.c)))}" fill="${col}"/><rect x="${x - cw * .35}" y="${H - c.v / vm * VH}" width="${cw * .7}" height="${c.v / vm * VH}" fill="${col}" opacity=".35"/>`; });
+    const L = CANDLES[59].c; o += `<line x1="0" x2="${W - R}" y1="${y(L)}" y2="${y(L)}" stroke="${C.up}" stroke-dasharray="2 3"/><rect x="${W - R + 4}" y="${y(L) - 9}" width="${R - 4}" height="18" rx="3" fill="${C.up}"/>` + T(W - 3, y(L) + 4, inr(L), { c: '#04130B', a: 'end', f: '-apple-system, system-ui', w: 700 });
+    $('p2-candles').innerHTML = svg(W, H, o); }
+  { const mx = Math.max(...BOOK.flatMap(b => [b.bq, b.aq])); $('p2-book').innerHTML = '<tr><th>Qty</th><th>Bid</th><th style="text-align:left;padding-left:12px">Ask</th><th>Qty</th></tr>' + BOOK.slice(0, 8).map(b => `<tr><td style="background:linear-gradient(to left, #1FC77E22 ${b.bq / mx * 100}%, transparent 0)">${b.bq.toLocaleString('en-IN')}</td><td class="up" style="padding-right:12px">${b.b.toFixed(2)}</td><td class="dn" style="text-align:left;padding-left:12px">${b.a.toFixed(2)}</td><td style="background:linear-gradient(to left, #F2495C22 ${b.aq / mx * 100}%, transparent 0)">${b.aq.toLocaleString('en-IN')}</td></tr>`).join(''); }
+  { const W = 362, H = 70, mid = W / 2; let cb = 0, ca = 0; const bp = [[mid, H]], ap = [[mid, H]]; const tot = BOOK.reduce((s, b) => s + b.bq + b.aq, 0) / 1.6; BOOK.forEach((b, i) => { cb += b.bq; ca += b.aq; bp.push([mid - (i + 1) * mid / 10, H - cb / tot * H]); ap.push([mid + (i + 1) * mid / 10, H - ca / tot * H]); });
+    $('p2-cum').innerHTML = svg(W, H + 14, `<path d="${path(bp)} L0 ${H}Z" fill="${C.up}" opacity=".18"/><path d="${path(bp)}" fill="none" stroke="${C.up}"/><path d="${path(ap)} L${W} ${H}Z" fill="${C.dn}" opacity=".18"/><path d="${path(ap)}" fill="none" stroke="${C.dn}"/>` + T(mid, H + 12, '24,412.33 mid', { c: C.t3, a: 'middle', f: '-apple-system, system-ui' })); }
+  $('p2-watch').innerHTML = '<tr><th>Symbol</th><th>LTP</th><th>Chg</th><th></th></tr>' + [...WATCH].sort((a, b) => b[2] - a[2]).map(([s, p, c], i) => { const pts = Array.from({ length: 14 }, (_, k) => [k * 3.6, 8 - (c >= 0 ? k * .4 : -k * .4) + (rnd() - .5) * 6]); return `<tr><td><b style="font-weight:600">${s}</b></td><td class="${i === 1 ? 'fu' : i === 6 ? 'fd' : ''}">${inr(p)}</td><td><span class="${c >= 0 ? 'up' : 'dn'}" style="font-weight:600">${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(2)}%</span></td><td style="width:56px"><div style="float:right">${svg(50, 16, `<path d="${path(pts)}" fill="none" stroke="${c >= 0 ? C.up : C.dn}" stroke-width="1.2"/>`)}</div></td></tr>`; }).join('');
+  $('p2-trades').innerHTML = '<tr><th>Time</th><th>Price</th><th>Qty</th><th>Side</th></tr>' + TRADES.map((t, i) => `<tr class="${i === 0 ? (t.up ? 'fu' : 'fd') : ''}"><td class="t2">${t.t}</td><td class="${t.up ? 'up' : 'dn'}">${inr(t.p)}</td><td>${t.q}</td><td class="${t.up ? 'up' : 'dn'}">${t.up ? 'Buy' : 'Sell'}</td></tr>`).join('');
+  $('p2-stream').innerHTML = '<tr><th>#</th><th style="text-align:left;padding-left:8px">Type</th><th style="text-align:left">Instrument</th><th>Bytes</th></tr>' + STREAM.map(([n, t, s, l], i) => `<tr class="${i ? '' : 'row-sel'}"><td class="t3" style="padding-left:6px">${n}</td><td style="text-align:left;padding-left:8px"><span class="badge b-${t}">${t.toUpperCase()}</span></td><td style="text-align:left">${s}</td><td>${l}</td></tr>`).join('');
+  $('p2-tree').innerHTML = FIELDS.map(([n, f, v]) => `<div style="${n === 4 ? 'background:#F5C45114' : ''}"><span class="t3">${n}</span><span class="t2">${f}</span><span>${v}</span></div>`).join('');
+  $('p2-hex').innerHTML = hexRows([11, 16]);
+  { const W = 362, H = 120, mx = Math.max(...DD, ...DR), bw = W / 22; let o = `<line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="${C.ln}"/>`; DD.forEach((v, i) => o += `<rect x="${i * bw + 1}" y="${H - v / mx * (H - 10)}" width="${bw / 2 - 1}" height="${v / mx * (H - 10)}" fill="${C.dart}" rx="1"/>`); DR.forEach((v, i) => o += `<rect x="${i * bw + bw / 2}" y="${H - v / mx * (H - 10)}" width="${bw / 2 - 1}" height="${v / mx * (H - 10)}" fill="${C.rust}" rx="1"/>`);
+    ['0.25 µs', '1', '4', '16', '64 µs'].forEach((t, i) => o += T(i * W / 4, H + 15, t, { c: C.t3, a: i === 0 ? 'start' : i === 4 ? 'end' : 'middle', f: '-apple-system, system-ui' })); $('p2-hist').innerHTML = svg(W, H + 18, o); }
+  $('p2-runs').innerHTML = '<tr><th>Round</th><th style="text-align:left;padding-left:10px">Engine</th><th>Worker/tick</th><th>Ticks/s</th></tr>' + RUNS.map(([r, e, v]) => `<tr><td class="t3">${r}</td><td style="text-align:left;padding-left:10px" class="${e === 'Dart' ? 'cd' : 'cr'}">${e}</td><td>${v.toFixed(2)} µs</td><td>4,000</td></tr>`).join('');
+})();
+
+// ========== 03 editorial ==========
+(() => {
+  const C = { ink: '#16161A', i2: '#55524C', i3: '#8E8A82', rl: '#DFDAD0', dart: '#2453A6', rust: '#B9481B', up: '#1E7B4F', dn: '#B3261E' };
+  const sans = '-apple-system, system-ui, sans-serif', serif = '"New York", ui-serif, Georgia, serif';
+  { const W = 346, H = 170, y = v => H - 18 - v / 6 * (H - 30), X = i => i / 149 * (W - 70); let o = ''; [0, 2, 4, 6].forEach(v => o += `<line x1="0" x2="${W - 70}" y1="${y(v)}" y2="${y(v)}" stroke="${C.rl}"/>` + T(0, y(v) - 4, v ? v + ' µs' : '', { c: C.i3, f: sans, s: 11.5 }));
+    const a = HIST.slice(0, 91).map((v, i) => [X(i), y(v)]), b = HIST.slice(90).map((v, i) => [X(i + 90), y(v)]);
+    o += `<path d="${path(a)}" fill="none" stroke="${C.dart}" stroke-width="1.8"/><path d="${path(b)}" fill="none" stroke="${C.rust}" stroke-width="1.8"/>`;
+    o += T(X(90) + 6, y(4.6) + 4, 'Dart', { c: C.dart, f: sans, s: 13, w: 600 }) + T(X(149) + 8, y(1.25) + 4, 'Rust 1.26', { c: C.rust, f: sans, s: 13, w: 600 });
+    o += `<line x1="${X(90)}" x2="${X(90)}" y1="${y(6)}" y2="${y(0)}" stroke="${C.i3}" stroke-dasharray="1 3"/>` + T(X(90) - 6, y(6) + 4, 'engine switched', { c: C.i2, f: sans, s: 12, a: 'end' });
+    o += T(0, H, '1 minute ago', { c: C.i3, f: sans, s: 11.5 }) + T(W - 70, H, 'now', { c: C.i3, f: sans, s: 11.5, a: 'end' });
+    $('p3-line').innerHTML = svg(W, H + 4, o); }
+  { const W = 346, H = 180, hi = Math.max(...CANDLES.map(c => c.h)), lo = Math.min(...CANDLES.map(c => c.l)), y = v => 6 + (hi - v) / (hi - lo) * (H - 26), cw = W / 60; let o = '';
+    [hi, (hi + lo) / 2, lo].forEach(v => o += `<line x1="0" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="${C.rl}"/>` + T(W, y(v) - 4, inr(v), { c: C.i3, f: sans, s: 11.5, a: 'end' }));
+    CANDLES.forEach((c, i) => { const x = i * cw + cw / 2, col = c.c >= c.o ? C.up : C.dn; o += `<line x1="${x}" x2="${x}" y1="${y(c.h)}" y2="${y(c.l)}" stroke="${col}"/><rect x="${x - cw * .3}" y="${y(Math.max(c.o, c.c))}" width="${cw * .6}" height="${Math.max(1, Math.abs(y(c.o) - y(c.c)))}" fill="${col}"/>`; });
+    o += T(0, H, 'One-second candles, last minute', { c: C.i3, f: sans, s: 11.5 }); $('p3-candles').innerHTML = svg(W, H + 2, o); }
+  $('p3-book').innerHTML = '<tr><th>Bid qty</th><th>Bid</th><th>Ask</th><th>Ask qty</th></tr>' + BOOK.slice(0, 6).map(b => `<tr><td class="i2">${b.bq.toLocaleString('en-IN')}</td><td class="serif up">${b.b.toFixed(2)}</td><td class="serif dn">${b.a.toFixed(2)}</td><td class="i2">${b.aq.toLocaleString('en-IN')}</td></tr>`).join('');
+  $('p3-watch').innerHTML = WATCH.slice(0, 7).map(([s, p, c]) => `<tr><td>${s}</td><td class="serif">${inr(p)}</td><td class="${c >= 0 ? 'up' : 'dn'}">${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(2)}%</td></tr>`).join('');
+  $('p3-trades').innerHTML = TRADES.slice(0, 5).map(t => `<tr><td class="i3">${t.t}</td><td class="serif ${t.up ? 'up' : 'dn'}">${inr(t.p)}</td><td class="i2">${t.q}</td></tr>`).join('');
+  const groups = [[[0, 3], 'depth_tick, 412 B', '#7A6FB8'], [[3, 7], 'instrument_id 35001', C.ink], [[7, 9], 'segment NFO', C.i3], [[9, 11], 'type FUT', C.i3], [[11, 16], 'price 24,412.35', C.rust], [[16, 22], 'trade time', C.dart]];
+  $('p3-bytes').innerHTML = groups.map(([[s, e], a, c]) => `<div class="grp"><span class="b" style="border-color:${c}">${BYTES.slice(s, e).map(b => b.toString(16).padStart(2, '0')).join(' ')}</span><span class="a">${a}</span></div>`).join('');
+  $('p3-stream').innerHTML = STREAM.slice(0, 6).map(([n, t, s, l]) => `<tr><td class="i3">${n}</td><td style="text-align:left;padding-left:12px">${s}</td><td class="i2">${t}</td><td class="i2">${l} B</td></tr>`).join('');
+  { const W = 346; const sc = (W - 90) / 4.59; $('p3-bars').innerHTML = svg(W, 74, T(0, 18, 'Dart', { c: C.dart, f: sans, s: 13, w: 600 }) + `<rect x="0" y="26" width="${4.59 * sc}" height="10" fill="${C.dart}"/>` + T(4.59 * sc + 8, 36, '4.59 µs', { c: C.ink, f: serif, s: 15 })
+    + T(0, 58, 'Rust', { c: C.rust, f: sans, s: 13, w: 600 }) + `<rect x="0" y="64" width="${1.24 * sc}" height="10" fill="${C.rust}"/>` + T(1.24 * sc + 8, 74, '1.24 µs', { c: C.ink, f: serif, s: 15 })); }
+  { const W = 346, H = 120, mx = Math.max(...DD, ...DR), bw = W / 22; const pts = a => { const p = [[0, H]]; a.forEach((v, i) => p.push([(i + .5) * bw, H - v / mx * (H - 16)])); p.push([W, H]); return p; };
+    let o = `<path d="${path(pts(DD))}" fill="${C.dart}" opacity=".12"/><path d="${path(pts(DD))}" fill="none" stroke="${C.dart}" stroke-width="1.6"/><path d="${path(pts(DR))}" fill="${C.rust}" opacity=".12"/><path d="${path(pts(DR))}" fill="none" stroke="${C.rust}" stroke-width="1.6"/>`;
+    o += T(4.5 * bw, H - (H - 16) - 6, 'Rust', { c: C.rust, f: sans, s: 12.5, w: 600, a: 'middle' }) + T(10.5 * bw, H - DD[10] / mx * (H - 16) - 6, 'Dart', { c: C.dart, f: sans, s: 12.5, w: 600, a: 'middle' });
+    ['0.25 µs', '1', '4', '16', '64 µs'].forEach((t, i) => o += T(i * W / 4, H + 16, t, { c: C.i3, a: i === 0 ? 'start' : i === 4 ? 'end' : 'middle', f: sans, s: 11.5 })); $('p3-hist').innerHTML = svg(W, H + 18, `<line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="${C.rl}"/>` + o); }
+})();
+</script>
+</body>
+</html>
