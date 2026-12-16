@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:developer' show Timeline;
 import 'dart:io';
 import 'dart:isolate';
@@ -9,38 +8,60 @@ import 'package:fixnum/fixnum.dart';
 
 import '../../../generated/sahi_marketdata.pb.dart';
 import '../domain/sahi_universe.dart';
-import 'sahi_delta.dart';
-import 'sahi_json_codec.dart';
+import 'sahi_engine.dart';
 
 /// Messages from the UI isolate to the worker.
 abstract final class SahiWorkerCommand {
   /// Send the next delta as soon as there is something in it.
   static const String pull = 'pull';
   static const String close = 'close';
+
+  /// Start or stop sending [SahiFrameSample]s for the Feed Inspector.
+  static const String inspectOn = 'inspect-on';
+  static const String inspectOff = 'inspect-off';
+}
+
+/// A copy of one raw frame, as the worker received it, for inspection.
+/// Taken after the engine is done with the frame, outside its timed work.
+class SahiFrameSample {
+  const SahiFrameSample({required this.receiveMicros, required this.bytes});
+
+  /// [Timeline.now] when the frame reached the worker.
+  final int receiveMicros;
+  final Uint8List bytes;
 }
 
 /// Startup parameters for [sahiFeedWorkerMain].
 class SahiWorkerConfig {
   const SahiWorkerConfig({
     required this.uri,
-    required this.json,
+    required this.engine,
     required this.load,
     required this.chartInstrumentId,
     required this.replyTo,
+    this.inspect = false,
   });
 
   final String uri;
-  final bool json;
+  final SahiEngineKind engine;
   final String load;
   final int chartInstrumentId;
 
   /// Receives: the worker's command [SendPort], then `'connected'` or an
   /// error string, then one [Int64List] delta per pull, then `'closed'`.
+  /// While inspecting, [SahiFrameSample]s arrive in between.
   final SendPort replyTo;
+
+  /// Start with inspection on.
+  final bool inspect;
 }
 
-/// Background isolate entry point: owns the WebSocket, decodes every tick,
-/// coalesces per instrument, and hands the UI one delta per pull.
+/// Most frames per second sent for inspection; the rest are not copied.
+const int sahiInspectMaxFramesPerSecond = 20;
+
+/// Background isolate entry point: owns the WebSocket, decodes every
+/// Protobuf tick with the chosen engine, coalesces per instrument, and hands
+/// the UI one delta per pull.
 Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
   final commands = ReceivePort();
   final replyTo = config.replyTo..send(commands.sendPort);
@@ -55,46 +76,35 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     return;
   }
 
-  final coalescer = SahiCoalescer(chartInstrumentId: config.chartInstrumentId);
+  final engine = SahiFeedEngine(
+    config.engine,
+    chartInstrumentId: config.chartInstrumentId,
+  );
   var uiWaiting = false;
+  var inspect = config.inspect;
+  var lastSampleMicros = 0;
+  const sampleGapMicros = 1000000 ~/ sahiInspectMaxFramesPerSecond;
 
   void sendDeltaIfWaiting() {
-    if (!uiWaiting || !coalescer.hasPending) return;
+    if (!uiWaiting || !engine.hasPending) return;
     uiWaiting = false;
-    replyTo.send(coalescer.takeDelta());
+    replyTo.send(engine.takeDelta());
   }
 
-  socket.listen(
+  final frames = socket.listen(
     (message) {
+      if (message is! List<int>) return; // the Protobuf feed is binary
       final receive = Timeline.now;
       final watch = Stopwatch()..start();
-      try {
-        final ServerMessage decoded;
-        final int bytes;
-        if (config.json) {
-          final text = message as String;
-          bytes = text.length; // ASCII-only JSON
-          decoded = SahiJsonCodec.decodeServerMessage(
-            jsonDecode(text) as Map<String, dynamic>,
-          );
-        } else {
-          final data = message is Uint8List
-              ? message
-              : Uint8List.fromList(message as List<int>);
-          bytes = data.length;
-          decoded = ServerMessage.fromBuffer(data);
-        }
-        final decodeMicros = watch.elapsedMicroseconds;
-        coalescer.add(
-          decoded,
-          payloadBytes: bytes,
-          decodeMicros: decodeMicros,
-          receiveMicros: receive,
-        );
-      } catch (_) {
-        coalescer.recordError();
+      final frame = message is Uint8List
+          ? message
+          : Uint8List.fromList(message);
+      engine.ingest(frame, receiveMicros: receive);
+      engine.addBusy(watch.elapsedMicroseconds);
+      if (inspect && receive - lastSampleMicros >= sampleGapMicros) {
+        lastSampleMicros = receive;
+        replyTo.send(SahiFrameSample(receiveMicros: receive, bytes: frame));
       }
-      coalescer.addBusy(watch.elapsedMicroseconds);
       sendDeltaIfWaiting();
     },
     onDone: () => replyTo.send('closed'),
@@ -110,14 +120,9 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     (Mode.MODE_LTP, scenario.ltp),
   ]) {
     socket.add(
-      config.json
-          ? jsonEncode(SahiJsonCodec.encodeSubscribe(mode, ids))
-          : ClientMessage(
-              subscribe: Subscribe(
-                mode: mode,
-                instrumentIds: ids.map(Int64.new),
-              ),
-            ).writeToBuffer(),
+      ClientMessage(
+        subscribe: Subscribe(mode: mode, instrumentIds: ids.map(Int64.new)),
+      ).writeToBuffer(),
     );
   }
   replyTo.send('connected');
@@ -126,10 +131,18 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     if (command == SahiWorkerCommand.pull) {
       uiWaiting = true;
       sendDeltaIfWaiting();
+    } else if (command == SahiWorkerCommand.inspectOn) {
+      inspect = true;
+    } else if (command == SahiWorkerCommand.inspectOff) {
+      inspect = false;
     } else if (command == SahiWorkerCommand.close) {
       break;
     }
   }
+  // Stop frames before freeing the engine: a frame delivered after dispose
+  // would hand Rust a freed pointer.
+  await frames.cancel();
   await socket.close();
+  engine.dispose();
   commands.close();
 }

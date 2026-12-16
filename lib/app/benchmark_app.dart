@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:market_stream_benchmark/app/home_screen.dart';
 
+import 'app_shell.dart';
+import 'bench_theme.dart';
 import 'server_settings.dart';
 
 class BenchmarkApp extends StatefulWidget {
@@ -30,13 +31,22 @@ class _BenchmarkAppState extends State<BenchmarkApp> {
     return AppSettingsScope(
       settings: _settings,
       child: MaterialApp(
-        title: 'Market Feed Benchmark',
+        title: 'Dart vs Rust bench',
         debugShowCheckedModeBanner: false,
+        // Only text editing and selection come from Material; every visible
+        // component is drawn by the app.
         theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+          brightness: Brightness.dark,
+          scaffoldBackgroundColor: Bench.bg,
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
+          textSelectionTheme: const TextSelectionThemeData(
+            cursorColor: Bench.rust,
+            selectionColor: Color(0x40FF7A2F),
+            selectionHandleColor: Bench.rust,
+          ),
         ),
-        home: const HomeScreen(),
+        home: const AppShell(),
       ),
     );
   }

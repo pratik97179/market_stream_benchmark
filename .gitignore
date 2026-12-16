@@ -32,3 +32,4 @@ app.*.map.json
 
 # Rust build output
 /rust/target/
+

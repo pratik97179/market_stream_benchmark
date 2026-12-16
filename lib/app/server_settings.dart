@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'bench_theme.dart';
+import 'bench_widgets.dart';
 import 'server_address.dart';
 
 /// Validates a dotted-quad IPv4 address without `dart:io`, so this file
@@ -66,76 +68,148 @@ class AppSettingsScope extends InheritedNotifier<AppSettings> {
   }
 }
 
-class ServerSettingsAction extends StatelessWidget {
-  const ServerSettingsAction({super.key});
+/// Opens the server panel: the feed server's IPv4 address, nothing else.
+/// [onRetry] reconnects when the address is saved unchanged.
+Future<void> showServerSheet(
+  BuildContext context, {
+  required VoidCallback onRetry,
+}) {
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close server settings',
+    barrierColor: const Color(0xB3000000),
+    transitionDuration: const Duration(milliseconds: 260),
+    pageBuilder: (context, _, _) => _ServerSheet(onRetry: onRetry),
+    transitionBuilder: (context, animation, _, child) {
+      final v = Bench.ease.transform(animation.value);
+      return Opacity(
+        opacity: v,
+        child: Transform.translate(
+          offset: Offset(0, 16 * (1 - v)),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+class _ServerSheet extends StatefulWidget {
+  const _ServerSheet({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  State<_ServerSheet> createState() => _ServerSheetState();
+}
+
+class _ServerSheetState extends State<_ServerSheet> {
+  late final AppSettings _settings = AppSettingsScope.read(context);
+  late final TextEditingController _text = TextEditingController(
+    text: _settings.host,
+  );
+  bool _invalid = false;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final host = _text.text.trim();
+    if (!isValidIPv4(host)) {
+      setState(() => _invalid = true);
+      return;
+    }
+    if (host == _settings.host) {
+      widget.onRetry();
+    } else {
+      _settings.setHost(host);
+    }
+    Navigator.of(context).pop();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: 'Server IP settings',
-      icon: const Icon(Icons.settings_ethernet),
-      onPressed: () => _showSettingsDialog(context),
-    );
-  }
-
-  Future<void> _showSettingsDialog(BuildContext context) async {
-    final settings = AppSettingsScope.read(context);
-    final controller = TextEditingController(text: settings.host);
-    final formKey = GlobalKey<FormState>();
-
-    final host = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Server configuration'),
-          content: Form(
-            key: formKey,
-            child: TextFormField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: Container(
+        width: double.infinity,
+        decoration: const BoxDecoration(
+          color: Bench.bg,
+          border: Border(top: BorderSide(color: Bench.rule)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          Bench.gutter,
+          20,
+          Bench.gutter,
+          bottom + MediaQuery.paddingOf(context).bottom + 24,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SectionHeader('Feed server'),
+              const SizedBox(height: 8),
+              Text(
+                'Run `dart run tool/feed_server.dart` on a computer on the '
+                'same network and enter its address.',
+                style: Bench.heading(
+                  12.5,
+                  color: Bench.dim,
+                  weight: 400,
+                  height: 1.4,
+                ),
               ),
-              decoration: const InputDecoration(
-                labelText: 'Server IP address',
-                hintText: 'e.g. 192.168.1.20',
-                border: OutlineInputBorder(),
+              const SizedBox(height: 20),
+              TextField(
+                controller: _text,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                textInputAction: TextInputAction.done,
+                onChanged: (_) {
+                  if (_invalid) setState(() => _invalid = false);
+                },
+                onSubmitted: (_) => _save(),
+                style: Bench.mono(22, weight: 300),
+                cursorWidth: 1,
+                cursorColor: Bench.rust,
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.only(bottom: 10),
+                  hintText: '192.168.1.20',
+                  hintStyle: Bench.mono(22, color: Bench.faint, weight: 300),
+                  suffixText: ':${AppSettings.serverPort}',
+                  suffixStyle: Bench.mono(13, color: Bench.dim),
+                  enabledBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(
+                      color: _invalid ? Bench.down : Bench.rule,
+                    ),
+                  ),
+                  focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(
+                      color: _invalid ? Bench.down : Bench.dim,
+                    ),
+                  ),
+                ),
               ),
-              validator: (value) {
-                if (!isValidIPv4(value?.trim() ?? '')) {
-                  return 'Enter a valid IPv4 address';
-                }
-                return null;
-              },
-              onFieldSubmitted: (_) {
-                if (formKey.currentState?.validate() ?? false) {
-                  Navigator.of(dialogContext).pop(controller.text.trim());
-                }
-              },
-            ),
+              const SizedBox(height: 8),
+              Text(
+                _invalid ? 'Enter an IPv4 address, like 192.168.1.20.' : '',
+                style: Bench.mono(10.5, color: Bench.down),
+              ),
+              const SizedBox(height: 16),
+              BenchButton(label: 'Connect', primary: true, onTap: _save),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (formKey.currentState?.validate() ?? false) {
-                  Navigator.of(dialogContext).pop(controller.text.trim());
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
+        ),
+      ),
     );
-
-    controller.dispose();
-
-    if (host != null) {
-      settings.setHost(host);
-    }
   }
 }
