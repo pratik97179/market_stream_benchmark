@@ -140,9 +140,13 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     }
   }
   // Stop frames before freeing the engine: a frame delivered after dispose
-  // would hand Rust a freed pointer.
-  await frames.cancel();
-  await socket.close();
+  // would hand Rust a freed pointer. No event is delivered once cancel()
+  // is called, so the engine is freed right away, before waiting on the
+  // socket: the UI kills this isolate 500 ms after 'close', and a kill
+  // during a slow close handshake must not leak the native engine.
+  final cancelled = frames.cancel();
   engine.dispose();
   commands.close();
+  await cancelled;
+  await socket.close();
 }
