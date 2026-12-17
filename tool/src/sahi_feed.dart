@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -8,16 +7,15 @@ import 'package:fixnum/fixnum.dart';
 
 import 'server.dart' show serverLog;
 
-import 'package:market_stream_benchmark/features/sahi/data/sahi_json_codec.dart';
 import 'package:market_stream_benchmark/features/sahi/domain/sahi_universe.dart';
 import 'package:market_stream_benchmark/generated/sahi_marketdata.pb.dart';
 
 /// Per-connection tick generator shaped like Sahi's tick stream: every tick
 /// is a full snapshot of one instrument at its subscribed mode.
 ///
-/// The sequence is seeded and depends only on the subscription, so a JSON
-/// and a Protobuf connection with the same subscription receive exactly the
-/// same ticks in the same order.
+/// The sequence is seeded and depends only on the subscription, so the Dart
+/// and the Rust runs with the same subscription receive exactly the same
+/// ticks in the same order.
 class SahiTickGenerator {
   SahiTickGenerator(Map<int, Mode> modes, {required this.ticksPerSecond})
     : _random = Random(42) {
@@ -193,14 +191,10 @@ class _LiveInstrument {
   int oi;
 }
 
-/// Serves `/sahi/json` and `/sahi/protobuf`: waits for Subscribe requests,
+/// Serves `/sahi/protobuf`: waits for Subscribe requests,
 /// acks each, then streams one tick per WebSocket frame at the scenario's
 /// rate.
-void serveSahiFeed(
-  WebSocket socket, {
-  required bool json,
-  required String load,
-}) {
+void serveSahiFeed(WebSocket socket, {required String load}) {
   final scenario = SahiScenario.forLoad(load);
   final modes = <int, Mode>{};
   SahiTickGenerator? generator;
@@ -209,18 +203,9 @@ void serveSahiFeed(
   var sent = 0;
   final clock = Stopwatch();
 
-  serverLog(
-    'Sahi client connected: ${json ? 'json' : 'protobuf'} | '
-    '${scenario.description}',
-  );
+  serverLog('Sahi client connected | ${scenario.description}');
 
-  void send(ServerMessage message) {
-    if (json) {
-      socket.add(jsonEncode(SahiJsonCodec.encodeServerMessage(message)));
-    } else {
-      socket.add(message.writeToBuffer());
-    }
-  }
+  void send(ServerMessage message) => socket.add(message.writeToBuffer());
 
   void start() {
     startFallback?.cancel();
@@ -229,8 +214,8 @@ void serveSahiFeed(
       ticksPerSecond: scenario.ticksPerSecond,
     );
     clock.start();
-    // Time-based pacing: both formats get the same ticks per second, no
-    // matter how long encoding takes. A stall is not caught up beyond 100 ms.
+    // Time-based pacing: the same ticks per second no matter how long
+    // encoding takes. A stall is not caught up beyond 100 ms.
     timer = Timer.periodic(const Duration(milliseconds: 4), (_) {
       if (socket.readyState != WebSocket.open) return;
       final due =
@@ -270,12 +255,7 @@ void serveSahiFeed(
   socket.listen(
     (message) {
       try {
-        if (json && message is String) {
-          final request = SahiJsonCodec.decodeSubscribe(
-            jsonDecode(message) as Map<String, dynamic>,
-          );
-          if (request != null) onSubscribe(request.mode, request.ids);
-        } else if (!json && message is List<int>) {
+        if (message is List<int>) {
           final request = ClientMessage.fromBuffer(
             message is Uint8List ? message : Uint8List.fromList(message),
           );
@@ -296,9 +276,7 @@ void serveSahiFeed(
     onDone: () {
       timer?.cancel();
       startFallback?.cancel();
-      serverLog(
-        'Sahi client disconnected: ${json ? 'json' : 'protobuf'} ($sent ticks)',
-      );
+      serverLog('Sahi client disconnected ($sent ticks)');
     },
     onError: (Object error) {
       timer?.cancel();

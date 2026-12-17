@@ -1,9 +1,6 @@
-import 'dart:convert';
-
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:market_stream_benchmark/features/sahi/data/sahi_delta.dart';
-import 'package:market_stream_benchmark/features/sahi/data/sahi_json_codec.dart';
 import 'package:market_stream_benchmark/features/sahi/domain/sahi_store.dart';
 import 'package:market_stream_benchmark/features/sahi/domain/sahi_universe.dart';
 import 'package:market_stream_benchmark/generated/sahi_marketdata.pb.dart';
@@ -29,7 +26,7 @@ void main() {
     });
   });
 
-  test('JSON and Protobuf decode to identical messages', () {
+  test('generator messages round-trip through Protobuf', () {
     final generator = SahiTickGenerator(
       SahiScenario.heavy().modes,
       ticksPerSecond: 4000,
@@ -39,13 +36,7 @@ void main() {
       final message = generator.next();
       seen.add(message.whichPayload());
 
-      final fromProto = ServerMessage.fromBuffer(message.writeToBuffer());
-      final fromJson = SahiJsonCodec.decodeServerMessage(
-        jsonDecode(jsonEncode(SahiJsonCodec.encodeServerMessage(message)))
-            as Map<String, dynamic>,
-      );
-      expect(fromJson, fromProto);
-      expect(fromProto, message);
+      expect(ServerMessage.fromBuffer(message.writeToBuffer()), message);
     }
     expect(seen, {
       ServerMessage_Payload.ltpTick,

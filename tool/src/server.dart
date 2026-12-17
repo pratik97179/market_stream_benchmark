@@ -24,11 +24,7 @@ Future<HttpServer> startFeedServer({
   final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
   server.listen((request) async {
     final path = request.uri.path;
-    const paths = {
-      '/sahi/json',
-      '/sahi/protobuf',
-      '/results',
-    };
+    const paths = {'/sahi/protobuf', '/results'};
     if (!paths.contains(path)) {
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
@@ -41,7 +37,7 @@ Future<HttpServer> startFeedServer({
       if (path == '/results') {
         onResults(socket);
       } else {
-        serveSahiFeed(socket, json: path == '/sahi/json', load: load);
+        serveSahiFeed(socket, load: load);
       }
     } catch (error) {
       serverLog('Connection failed ($path): $error');

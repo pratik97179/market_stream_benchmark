@@ -2,8 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'report.dart';
-
 /// A Dart vs Rust run folder: `raw.jsonl` lines the app uploaded
 /// (`BENCH_SUITE_START`, one `BENCH_RUN` per engine and round) and the
 /// `environment.json` the runner recorded.
@@ -19,16 +17,6 @@ class RaceData {
   final Map<String, dynamic> environment;
   final Map<String, dynamic> suiteStart;
   final List<Map<String, dynamic>> runs;
-
-  /// Whether [dir] holds a Dart vs Rust run (older folders compare JSON and
-  /// Protobuf and are rendered by report.dart).
-  static bool isRace(Directory dir) {
-    final raw = File('${dir.path}/raw.jsonl');
-    return raw.existsSync() &&
-        raw.readAsLinesSync().any(
-          (l) => l.startsWith('BENCH_RUN ') && l.contains('"engine"'),
-        );
-  }
 
   static RaceData load(Directory dir) {
     final env = File('${dir.path}/environment.json');
@@ -190,7 +178,9 @@ String renderRaceReport(RaceData data) {
     ..writeln()
     ..writeln('## Every run')
     ..writeln()
-    ..writeln('| Round | Engine | Worker / tick | Decode p50 | Ticks/s | Errors |')
+    ..writeln(
+      '| Round | Engine | Worker / tick | Decode p50 | Ticks/s | Errors |',
+    )
     ..writeln('|---:|---|---:|---:|---:|---:|');
   for (final r in data.runs) {
     out.writeln(
@@ -311,29 +301,28 @@ String renderRaceIndex(List<RaceData> runs) {
   return out.toString();
 }
 
-/// Regenerates every report under [resultsDir] and its README index:
-/// JSON vs Protobuf runs with report.dart, Dart vs Rust runs with this file.
+/// Run folders under [resultsDir], oldest first.
+List<Directory> runFolders(Directory resultsDir) =>
+    resultsDir
+        .listSync()
+        .whereType<Directory>()
+        .where((d) => File('${d.path}/raw.jsonl').existsSync())
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+
+/// Regenerates every report under [resultsDir] and its README index.
 void writeReports(Directory resultsDir, {List<Directory>? only}) {
   for (final folder in only ?? runFolders(resultsDir)) {
-    File('${folder.path}/REPORT.md').writeAsStringSync(
-      RaceData.isRace(folder)
-          ? renderRaceReport(RaceData.load(folder))
-          : renderReport(RunData.load(folder)),
-    );
+    File('${folder.path}/REPORT.md')
+        .writeAsStringSync(renderRaceReport(RaceData.load(folder)));
   }
   if (!resultsDir.existsSync()) return;
-  final folders = runFolders(resultsDir);
-  final formats = [
-    for (final f in folders)
-      if (!RaceData.isRace(f)) RunData.load(f),
-  ];
-  final races = [
-    for (final f in folders)
-      if (RaceData.isRace(f)) RaceData.load(f),
-  ];
+  final races = [for (final f in runFolders(resultsDir)) RaceData.load(f)];
   File('${resultsDir.path}/README.md').writeAsStringSync(
-    races.isEmpty
-        ? renderIndex(formats)
-        : '${renderIndex(formats)}\n${renderRaceIndex(races)}',
+    '# Benchmark runs\n\n'
+    'One folder per run: `REPORT.md` (readable), `raw.jsonl` (what the app '
+    'measured) and `environment.json` (device, Flutter version, command). '
+    'Regenerate the reports and this table with `dart run tool/report.dart`.'
+    '\n\n${renderRaceIndex(races)}',
   );
 }

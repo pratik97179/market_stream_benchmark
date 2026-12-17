@@ -1,5 +1,5 @@
 name: market_stream_benchmark
-description: "Benchmarks JSON vs Protobuf market-data feeds on a live Flutter trading UI."
+description: "Benchmarks a Rust engine against Dart on a real-time Protobuf market feed in a Flutter trading app."
 publish_to: 'none'
 version: 1.0.0+1
 
