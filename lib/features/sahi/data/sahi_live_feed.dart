@@ -167,7 +167,7 @@ class SahiLiveFeed extends ChangeNotifier {
       _setStatus(SahiFeedStatus.live);
     } catch (error) {
       if (attempt != _attempt) return;
-      debugPrint('[SahiLiveFeed] $error');
+      print('[SahiLiveFeed] $error');
       _setStatus(SahiFeedStatus.failed);
     }
   }

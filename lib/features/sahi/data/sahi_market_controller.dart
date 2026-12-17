@@ -76,7 +76,7 @@ class SahiMarketController {
   DateTime? connectedAt;
 
   /// When false, deltas are still applied and measured but the UI is not
-  /// notified and frames are not requested (decode-only runs).
+  /// notified and frames are not requested (decode-only will run).
   bool notifyUi = true;
 
   void flushUi() => store.flush();
@@ -103,7 +103,7 @@ class SahiMarketController {
       query: load == SahiLoad.normal ? null : {'load': load.name},
     );
     this.uri = uri;
-    debugPrint('[SahiWorker] ${engine.label} engine, connecting to $uri');
+    print('[SahiWorker] ${engine.label} engine, connecting to $uri');
 
     final replies = ReceivePort();
     _workerReplies = replies;
@@ -122,7 +122,7 @@ class SahiMarketController {
         if (!connected.isCompleted) connected.complete();
         _pull();
       } else if (message is String) {
-        debugPrint('[SahiWorker] $message');
+        print('[SahiWorker] $message');
         _setConnected(false);
         if (!connected.isCompleted) {
           connected.completeError(StateError(message));
@@ -149,7 +149,7 @@ class SahiMarketController {
       await disconnect();
       rethrow;
     }
-    debugPrint(
+    print(
       '[SahiWorker] Subscribed: ${SahiScenario.forLoad(load.name).description}',
     );
   }

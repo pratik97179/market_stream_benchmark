@@ -117,11 +117,11 @@ class _AppShellState extends State<AppShell> {
     try {
       upload = await WebSocket.connect('${server.websocketUri('/results')}');
     } catch (error) {
-      debugPrint('Results upload unavailable: $error');
+      print('Results upload unavailable: $error');
     }
     void report(String kind, [Object? body]) {
       final line = body == null ? kind : '$kind ${jsonEncode(body)}';
-      debugPrint(line);
+      print(line);
       upload?.add(line);
     }
 
