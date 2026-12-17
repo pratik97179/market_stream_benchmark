@@ -67,10 +67,29 @@ class _AppShellState extends State<AppShell> {
   AppTab _tab = _benchSuite ? AppTab.benchmark : AppTab.engines;
   AppSettings? _settings;
 
+  // While hidden no frames run, so the UI stops pulling deltas and the
+  // worker would keep piling up ticks for nobody: close the live feed.
+  late final AppLifecycleListener _lifecycle;
+  bool _hidden = false;
+
   @override
   void initState() {
     super.initState();
     _probe.start();
+    _lifecycle = AppLifecycleListener(onHide: _onHide, onShow: _onShow);
+  }
+
+  void _onHide() {
+    if (_benchSuite) return;
+    _hidden = true;
+    // A race holds the feed suspended already; it stays so after the race.
+    if (!_race.running) _feed.suspend();
+  }
+
+  void _onShow() {
+    if (!_hidden) return;
+    _hidden = false;
+    if (!_race.running) _feed.resume();
   }
 
   @override
@@ -88,6 +107,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _race.cancel();
     _probe.dispose();
     _feed.dispose();
@@ -105,7 +125,7 @@ class _AppShellState extends State<AppShell> {
       rounds: rounds,
       load: load,
     );
-    if (mounted) await _feed.resume();
+    if (mounted && !_hidden) await _feed.resume();
   }
 
   Future<void> _runBench() async {
