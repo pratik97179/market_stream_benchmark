@@ -29,7 +29,7 @@ class SahiDeltaMetrics {
   final int ticks;
   final int payloadBytes;
 
-  /// Decode time per tick, µs.
+  /// Decode time per tick, in µs.
   final Int64List decodeSamples;
 
   /// Worker time for these ticks: decode, coalesce and bookkeeping.
