@@ -129,7 +129,6 @@ tool/
   bench.dart              one-command benchmark runner
   feed_server.dart        standalone feed server
   report.dart             regenerates the reports in results/
-results/                  benchmark runs
 test/                     unit and widget tests
 ```
 
