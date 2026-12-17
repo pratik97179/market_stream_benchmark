@@ -53,6 +53,10 @@ class SahiMarketController {
   SendPort? _workerCommands;
   Timer? _pullTimer;
 
+  /// Bumped by every [connect] and [disconnect], so a connect that was
+  /// overtaken can tell it no longer owns the controller.
+  int _generation = 0;
+
   final StreamController<bool> _connectionUpdates =
       StreamController<bool>.broadcast();
   bool _connected = false;
@@ -91,6 +95,7 @@ class SahiMarketController {
     bool inspect = false,
   }) async {
     await disconnect();
+    final generation = ++_generation;
     store.reset();
     this.engine = engine;
     this.load = load;
@@ -130,7 +135,7 @@ class SahiMarketController {
       }
     });
 
-    _worker = await Isolate.spawn(
+    final worker = await Isolate.spawn(
       sahiFeedWorkerMain,
       SahiWorkerConfig(
         uri: uri.toString(),
@@ -142,11 +147,25 @@ class SahiMarketController {
       ),
       debugName: 'sahi-feed-worker',
     );
+    if (generation != _generation) {
+      // A newer connect or a disconnect ran while this worker was spawning:
+      // nothing else holds it, so stop it here.
+      replies.close();
+      worker.kill();
+      throw StateError('Connection superseded');
+    }
+    _worker = worker;
 
     try {
       await connected.future.timeout(const Duration(seconds: 15));
     } catch (_) {
-      await disconnect();
+      // Tear down only if this connection is still the current one; an
+      // overtaken connect must not close the connection that replaced it.
+      if (generation == _generation) {
+        await disconnect();
+      } else {
+        replies.close();
+      }
       rethrow;
     }
     print(
@@ -219,6 +238,7 @@ class SahiMarketController {
   }
 
   Future<void> disconnect() async {
+    _generation++;
     _pullTimer?.cancel();
     _pullTimer = null;
     _workerCommands?.send(SahiWorkerCommand.close);
