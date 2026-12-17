@@ -30,7 +30,11 @@ abstract final class SahiDelta {
   static const int hDecodeSamples = 5;
   static const int hChartTicks = 6;
   static const int hDecodeErrors = 7;
-  static const int headerLength = 8;
+
+  /// Error messages the server sent (`StreamError`); frames that do not
+  /// decode count under [hDecodeErrors].
+  static const int hStreamErrors = 8;
+  static const int headerLength = 9;
 
   static const int recordFixed = 13;
 
@@ -79,10 +83,15 @@ class SahiCoalescer {
   int _workerBusyMicros = 0;
   int _oldestReceiveMicros = 0;
   int _decodeErrors = 0;
+  int _streamErrors = 0;
   final List<int> _decodeSamples = [];
   final List<int> _chartTicks = [];
 
-  bool get hasPending => _ticks > 0 || _decodeErrors > 0 || _changed.isNotEmpty;
+  bool get hasPending =>
+      _ticks > 0 ||
+      _decodeErrors > 0 ||
+      _streamErrors > 0 ||
+      _changed.isNotEmpty;
 
   void recordError() => _decodeErrors++;
 
@@ -109,8 +118,12 @@ class SahiCoalescer {
         } else {
           flags = 0;
         }
-        // Keep fields from richer modes; LTP ticks only refresh the price.
-        slot.flags = (slot.flags & ~SahiDelta.flagLastTradeTime) | flags;
+        // Keep quote fields; LTP ticks only refresh the price. A book comes
+        // only with depth ticks, so an LTP tick ends depth mode.
+        slot.flags =
+            (slot.flags &
+                ~(SahiDelta.flagLastTradeTime | SahiDelta.flagDepth)) |
+            flags;
         _touch(slot, t.lastTradePrice.toInt(), slot.lastTradeTime);
 
       case ServerMessage_Payload.quoteTick:
@@ -122,7 +135,8 @@ class SahiCoalescer {
           ..volume = t.volumeToday.toInt()
           ..dprUpper = t.dprUpper.toInt()
           ..dprLower = t.dprLower.toInt();
-        var f = SahiDelta.flagQuote | (slot.flags & SahiDelta.flagDepth);
+        // A quote tick ends depth mode: the old book is not sent on.
+        var f = SahiDelta.flagQuote;
         if (t.hasLastTradeTime()) {
           slot.lastTradeTime = t.lastTradeTime.toInt();
           f |= SahiDelta.flagLastTradeTime;
@@ -171,7 +185,7 @@ class SahiCoalescer {
       case ServerMessage_Payload.ack:
       case ServerMessage_Payload.error:
       case ServerMessage_Payload.notSet:
-        if (message.hasError()) _decodeErrors++;
+        if (message.hasError()) _streamErrors++;
         return;
     }
 
@@ -181,7 +195,7 @@ class SahiCoalescer {
     _decodeSamples.add(decodeMicros);
   }
 
-  /// Adds worker time spent on one message (decode plus [add]).
+  /// Adds worker time: one message (decode plus [add]) or packing a delta.
   void addBusy(int micros) => _workerBusyMicros += micros;
 
   _Slot _slot(int id) => _slots[id] ??= _Slot(id);
@@ -231,6 +245,7 @@ class SahiCoalescer {
     out[SahiDelta.hDecodeSamples] = _decodeSamples.length;
     out[SahiDelta.hChartTicks] = _chartTicks.length ~/ 2;
     out[SahiDelta.hDecodeErrors] = _decodeErrors;
+    out[SahiDelta.hStreamErrors] = _streamErrors;
 
     var o = SahiDelta.headerLength;
     for (final sample in _decodeSamples) {
@@ -271,6 +286,7 @@ class SahiCoalescer {
     _payloadBytes = 0;
     _workerBusyMicros = 0;
     _decodeErrors = 0;
+    _streamErrors = 0;
     return out;
   }
 }

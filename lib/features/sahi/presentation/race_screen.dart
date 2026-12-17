@@ -28,10 +28,11 @@ class RaceScreen extends StatefulWidget {
 
 class _RaceScreenState extends State<RaceScreen> {
   static const List<int> _durations = [10, 30, 60];
-  static const List<int> _roundChoices = [1, 3, 5];
+  // Even counts, so each engine goes first equally often.
+  static const List<int> _roundChoices = [2, 4, 6];
 
   int _seconds = 10;
-  int _rounds = 3;
+  int _rounds = 4;
   SahiLoad _load = SahiLoad.heavy;
 
   // Decode-time histogram, rebuilt only when a run finishes.
@@ -526,8 +527,8 @@ class _Results extends StatelessWidget {
     ),
     ('Ticks/s', (r) => r.ticksPerSecond, Fmt.count, null),
     ('Bytes / tick', (r) => r.bytesPerTick, _one, null),
-    ('Tick age p50, ms', (r) => r.stalenessPercentile(50) / 1000, _one, true),
-    ('Tick age p95, ms', (r) => r.stalenessPercentile(95) / 1000, _one, true),
+    ('Delta age p50, ms', (r) => r.stalenessPercentile(50) / 1000, _one, true),
+    ('Delta age p95, ms', (r) => r.stalenessPercentile(95) / 1000, _one, true),
     (
       'UI apply, µs',
       (r) => r.deltas == 0 ? 0 : r.applyMicros / r.deltas,

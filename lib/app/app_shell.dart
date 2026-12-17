@@ -47,7 +47,7 @@ class _AppShellState extends State<AppShell> {
   );
   static const int _benchRounds = int.fromEnvironment(
     'BENCH_ROUNDS',
-    defaultValue: 5,
+    defaultValue: 4,
   );
   static const String _benchLoad = String.fromEnvironment(
     'BENCH_LOAD',
@@ -58,8 +58,9 @@ class _AppShellState extends State<AppShell> {
   late final SahiLiveFeed _feed = SahiLiveFeed(_controller);
   late final SahiRace _race = SahiRace(_controller);
   late final RuntimeProbe _probe = RuntimeProbe(
+    // A race's warm-up (connect, snapshot burst) is credited to no engine.
     engineOf: () => _race.running
-        ? _race.current
+        ? (_race.phase == SahiRacePhase.measuring ? _race.current : null)
         : _feed.status == SahiFeedStatus.live
         ? _feed.engine
         : null,
@@ -76,6 +77,8 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _probe.start();
+    _race.addListener(_probe.checkEngine);
+    _feed.addListener(_probe.checkEngine);
     _lifecycle = AppLifecycleListener(onHide: _onHide, onShow: _onShow);
   }
 

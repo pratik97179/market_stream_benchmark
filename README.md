@@ -66,7 +66,7 @@ results/<date>_<device>_rust-vs-dart/
 | Option | |
 |---|---|
 | `--load heavy\|normal` | 1,000 instruments (default) or 100 |
-| `--rounds <n>`, `--duration <s>` | Default 5 rounds × 20 s per engine |
+| `--rounds <n>`, `--duration <s>` | Default 4 rounds × 20 s per engine; rounds must be even |
 | `--quick` | 1 round of 10 s, a smoke test |
 | `--notes "..."` | Recorded in the report, e.g. battery or thermal state |
 | `--host <ip>` | Address the phone uses to reach your computer |
@@ -83,11 +83,11 @@ Start the feed server and leave it running:
 dart run tool/feed_server.dart
 ```
 
-iPhone: in a second terminal, pass your computer's Wi-Fi address (this looks it
-up on macOS):
+iPhone: in a second terminal, pass every address of your computer. The app
+uses the first one it can reach, over USB or Wi-Fi:
 
 ```bash
-flutter run --profile --dart-define=SERVER_HOST=$(ipconfig getifaddr en0)
+flutter run --profile --dart-define=SERVER_HOST=$(ifconfig | awk '/inet /{print $2}' | paste -sd, -)
 ```
 
 Android over USB: forward the port and keep the default host:

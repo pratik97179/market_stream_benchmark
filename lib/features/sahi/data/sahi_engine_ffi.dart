@@ -9,7 +9,7 @@ import 'dart:ffi';
 external int sahiEngineAbiVersion();
 
 /// The ABI this binding file was written against.
-const int sahiEngineExpectedAbi = 2;
+const int sahiEngineExpectedAbi = 3;
 
 /// Opaque Rust `Engine`.
 final class RustEngine extends Opaque {}

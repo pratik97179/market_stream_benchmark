@@ -83,7 +83,11 @@ String _us(double v) => '${v.toStringAsFixed(v < 10 ? 2 : 1)} µs';
 String _ms(double v) => '${(v / 1000).toStringAsFixed(1)} ms';
 
 final _metrics = <_Metric>[
-  _Metric('workerUsPerTick', 'Worker time per tick (decode + coalesce)', _us),
+  _Metric(
+    'workerUsPerTick',
+    'Worker time per tick (decode, coalesce, delta)',
+    _us,
+  ),
   _Metric('decodeAvgUs', 'Decode per tick, average', _us),
   _Metric('decodeP50Us', 'Decode per tick, median', _us),
   _Metric('decodeP95Us', 'Decode per tick, p95', _us),
@@ -94,8 +98,8 @@ final _metrics = <_Metric>[
     (v) => '${v.toStringAsFixed(1)} %',
   ),
   _Metric('ticksPerSecond', 'Ticks per second', (v) => v.toStringAsFixed(0)),
-  _Metric('stalenessP50Us', 'Tick age when applied, median', _ms),
-  _Metric('stalenessP95Us', 'Tick age when applied, p95', _ms),
+  _Metric('stalenessP50Us', 'Delta age when applied, median', _ms),
+  _Metric('stalenessP95Us', 'Delta age when applied, p95', _ms),
   _Metric('applyAvgUs', 'UI apply per delta, average', _us),
 ];
 
@@ -204,18 +208,23 @@ String renderRaceReport(RaceData data) {
     ..writeln('## What the rows mean')
     ..writeln()
     ..writeln(
-      '- **Worker time per tick:** everything the worker does for one '
-      'message, from bytes in Dart to state folded into the next delta. '
-      'For Rust this includes copying the frame into native memory and the '
-      'FFI calls. This is the race result.',
+      '- **Worker time per tick:** the worker\'s time from a frame\'s bytes '
+      'in Dart to state folded in, plus packing and sending the deltas, '
+      'divided by ticks. For Rust this includes copying the frame into '
+      'native memory and the FFI calls. WebSocket framing and garbage '
+      'collection on other threads are not included. This is the race result.',
     )
     ..writeln(
-      '- **Decode per tick:** bytes to a decoded message only. Timer '
-      'resolution is 1 µs, so medians of very fast decodes round to 0 or 1.',
+      '- **Decode per tick:** bytes to a decoded message. For Rust this also '
+      'covers copying the frame into native memory and the FFI calls, which '
+      'Dart does not need. Timer resolution is 1 µs, so medians of very fast '
+      'decodes round to 0 or 1.',
     )
     ..writeln(
-      '- **Tick age when applied:** from the frame arriving on the worker to '
-      'the UI applying the delta that carries it.',
+      '- **Delta age when applied:** for each delta, the age of its oldest '
+      'tick when the UI applies it, from the frame arriving on the worker. '
+      'One delta is pulled per displayed frame, so this mostly measures '
+      'frame pacing, not the engine.',
     );
   return out.toString();
 }
@@ -231,6 +240,16 @@ List<String> _checks(RaceData data) {
         ? 'No decode errors in ${data.runs.length} runs.'
         : '**$errors decode errors.** The run is not valid.',
   );
+  final streamErrors = data.runs.fold<num>(
+    0,
+    (sum, r) => sum + ((r['streamErrors'] as num?) ?? 0),
+  );
+  if (streamErrors > 0) {
+    checks.add(
+      '**The server sent $streamErrors error messages.** The run is not '
+      'valid.',
+    );
+  }
   final expected = 2 * ((data.suiteStart['rounds'] as num?) ?? 0);
   if (data.runs.length < expected) {
     checks.add(

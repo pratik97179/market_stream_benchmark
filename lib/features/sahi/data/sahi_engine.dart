@@ -34,7 +34,7 @@ abstract interface class SahiFeedEngine {
   /// copy into native memory for Rust.
   void ingest(Uint8List frame, {required int receiveMicros});
 
-  /// Adds worker time spent on one frame.
+  /// Adds worker time spent on one frame or on packing a delta.
   void addBusy(int micros);
 
   bool get hasPending;
@@ -85,7 +85,19 @@ final class DartFeedEngine implements SahiFeedEngine {
 
 final class RustFeedEngine implements SahiFeedEngine {
   RustFeedEngine(int chartInstrumentId)
-    : _engine = rustEngineNew(chartInstrumentId);
+    : _engine = rustEngineNew(_checkedAbi(chartInstrumentId));
+
+  /// Refuses a bundled library built for other bindings before any other
+  /// call: a mismatched signature is undefined behaviour, not an error.
+  static int _checkedAbi(int chartInstrumentId) {
+    final abi = sahiEngineAbiVersion();
+    if (abi != sahiEngineExpectedAbi) {
+      throw StateError(
+        'Rust engine ABI $abi, bindings expect $sahiEngineExpectedAbi',
+      );
+    }
+    return chartInstrumentId;
+  }
 
   Pointer<RustEngine> _engine;
   final Stopwatch _watch = Stopwatch()..start();

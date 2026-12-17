@@ -63,6 +63,10 @@ class RuntimeProbe extends ChangeNotifier {
   Timer? _timer;
   int? _cpuMicros;
 
+  // Engine when the window opened, and whether it changed since.
+  SahiEngineKind? _windowEngine;
+  bool _engineChanged = false;
+
   /// Oldest first.
   List<RuntimeSample> get history => _history;
   RuntimeSample? get latest => _history.isEmpty ? null : _history.last;
@@ -73,6 +77,8 @@ class RuntimeProbe extends ChangeNotifier {
     if (_timer != null) return;
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
     _cpuMicros = processCpuMicros();
+    _windowEngine = engineOf();
+    _engineChanged = false;
     _wall
       ..reset()
       ..start();
@@ -90,6 +96,12 @@ class RuntimeProbe extends ChangeNotifier {
 
   void _onTimings(List<FrameTiming> timings) => _timings.addAll(timings);
 
+  /// Call whenever [engineOf] may have changed. A window that saw a change
+  /// is not credited to any engine: it mixes two, or a reconnect.
+  void checkEngine() {
+    if (engineOf() != _windowEngine) _engineChanged = true;
+  }
+
   void _sample() {
     final seconds = _wall.elapsedMicroseconds / 1e6;
     _wall
@@ -105,9 +117,14 @@ class RuntimeProbe extends ChangeNotifier {
       ..sort();
     _timings.clear();
 
+    final engine = engineOf();
+    final steady = !_engineChanged && engine == _windowEngine;
+    _windowEngine = engine;
+    _engineChanged = false;
+
     _history.add(
       RuntimeSample(
-        engine: engineOf(),
+        engine: steady ? engine : null,
         rssBytes: ProcessInfo.currentRss,
         cpuPercent: cpu == null || lastCpu == null || seconds == 0
             ? null
@@ -138,27 +155,30 @@ class RuntimeProbe extends ChangeNotifier {
   }
 }
 
-// getrusage(RUSAGE_SELF) through libc. On 64-bit Darwin, Linux and Android
-// struct rusage starts with ru_utime then ru_stime, 16 bytes each:
+// getrusage(RUSAGE_SELF) through libc. struct rusage starts with ru_utime
+// then ru_stime. On 64-bit Darwin, Linux and Android each is 16 bytes:
 // tv_sec (int64) then tv_usec (read as its low 32 bits, little-endian).
+// On 32-bit Android and Linux each is 8 bytes: tv_sec then tv_usec, int32.
 typedef _GetrusageC = Int32 Function(Int32 who, Pointer<Uint8> usage);
 typedef _Getrusage = int Function(int who, Pointer<Uint8> usage);
 typedef _MallocC = Pointer<Uint8> Function(IntPtr size);
 typedef _Malloc = Pointer<Uint8> Function(int size);
 
+final bool _wide = sizeOf<IntPtr>() == 8;
+
 final ({_Getrusage call, Pointer<Uint8> buffer})? _rusage = () {
-  if (sizeOf<IntPtr>() != 8) return null;
-  if (!(Platform.isIOS ||
-      Platform.isMacOS ||
-      Platform.isAndroid ||
-      Platform.isLinux)) {
-    return null;
-  }
+  final supported = _wide
+      ? Platform.isIOS ||
+            Platform.isMacOS ||
+            Platform.isAndroid ||
+            Platform.isLinux
+      : Platform.isAndroid || Platform.isLinux;
+  if (!supported) return null;
   try {
     final libc = DynamicLibrary.process();
     final call = libc.lookupFunction<_GetrusageC, _Getrusage>('getrusage');
-    // struct rusage is 144 bytes on these platforms; one buffer, kept for
-    // the life of the process.
+    // struct rusage is at most 144 bytes on these platforms; one buffer,
+    // kept for the life of the process.
     final buffer = libc.lookupFunction<_MallocC, _Malloc>('malloc')(256);
     if (buffer == nullptr) return null;
     return (call: call, buffer: buffer);
@@ -173,8 +193,10 @@ int? processCpuMicros() {
   final r = _rusage;
   if (r == null || r.call(0, r.buffer) != 0) return null;
   final b = r.buffer;
-  int timeval(int offset) =>
-      (b + offset).cast<Int64>().value * 1000000 +
-      (b + offset + 8).cast<Int32>().value;
-  return timeval(0) + timeval(16);
+  int timeval(int offset) => _wide
+      ? (b + offset).cast<Int64>().value * 1000000 +
+            (b + offset + 8).cast<Int32>().value
+      : (b + offset).cast<Int32>().value * 1000000 +
+            (b + offset + 4).cast<Int32>().value;
+  return timeval(0) + timeval(_wide ? 16 : 8);
 }

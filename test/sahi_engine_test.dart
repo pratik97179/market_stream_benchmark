@@ -70,7 +70,8 @@ void main() {
         )
         ..ingest(Uint8List.fromList([0xff, 0xff, 0xff]), receiveMicros: 0);
       final d = engine.takeDelta();
-      expect(d[SahiDelta.hDecodeErrors], 2, reason: kind.name);
+      expect(d[SahiDelta.hDecodeErrors], 1, reason: kind.name);
+      expect(d[SahiDelta.hStreamErrors], 1, reason: kind.name);
       expect(d[SahiDelta.hTicks], 0, reason: kind.name);
       engine.dispose();
     }

@@ -111,7 +111,7 @@ class EnginesScreen extends StatelessWidget {
                   for (final r in recent) r.decodeP50.toDouble(),
                 ]),
                 _Tile(
-                  'Tick age at UI, median',
+                  'Delta age at UI, median',
                   dash((s) => (s.ageP50Micros / 1000).toStringAsFixed(1)),
                   'ms',
                   [for (final r in recent) r.ageP50Micros.toDouble()],

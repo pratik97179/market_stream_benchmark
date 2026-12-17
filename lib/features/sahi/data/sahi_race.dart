@@ -16,6 +16,7 @@ class SahiRaceRun {
     required this.ticks,
     required this.payloadBytes,
     required this.decodeErrors,
+    this.streamErrors = 0,
     required this.workerBusyMicros,
     required this.applyMicros,
     required this.deltas,
@@ -31,6 +32,9 @@ class SahiRaceRun {
   final int ticks;
   final int payloadBytes;
   final int decodeErrors;
+
+  /// Error messages the server sent during the run.
+  final int streamErrors;
   final int workerBusyMicros;
   final int applyMicros;
   final int deltas;
@@ -42,7 +46,8 @@ class SahiRaceRun {
   /// Worker µs per tick in each [SahiRace.traceStep] of the run.
   final List<double> trace;
 
-  /// Worker time per tick: decode plus coalesce, the number the race shows.
+  /// Worker time per tick: decode, coalesce and delta packing, the number
+  /// the race shows.
   double get microsPerTick => ticks == 0 ? 0 : workerBusyMicros / ticks;
   double get ticksPerSecond => seconds == 0 ? 0 : ticks / seconds;
   double get bytesPerTick => ticks == 0 ? 0 : payloadBytes / ticks;
@@ -57,6 +62,7 @@ class SahiRaceRun {
     'ticksPerSecond': _round(ticks / seconds, 1),
     'payloadBytes': payloadBytes,
     'decodeErrors': decodeErrors,
+    'streamErrors': streamErrors,
     'workerUsPerTick': _round(microsPerTick, 3),
     'workerBusyPercent': _round(workerBusyMicros / (seconds * 1e4), 2),
     'decodeAvgUs': _round(_average(decodeSamples), 3),
@@ -193,9 +199,25 @@ class SahiRace extends ChangeNotifier {
 
   void cancel() => _cancelled = true;
 
+  bool _disposed = false;
+
+  // A race still unwinding (awaiting disconnect) when the app shell is
+  // disposed must not notify a disposed notifier.
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// Runs [rounds] rounds; each measures both engines for [seconds] seconds.
-  /// Rounds alternate which engine goes first, so warm-up and thermal drift
-  /// hit both equally. [onRun] sees every finished run.
+  /// Rounds alternate which engine goes first. With an even [rounds] each
+  /// engine leads equally often, so warm-up and thermal drift hit both
+  /// equally. [onRun] sees every finished run.
   Future<List<SahiRaceRun>> run({
     required ServerAddress server,
     required int seconds,
@@ -268,10 +290,14 @@ class SahiRace extends ChangeNotifier {
     notifyListeners();
 
     var measuring = false;
-    var ticks = 0, bytes = 0, errors = 0, busy = 0, apply = 0, deltas = 0;
+    var ticks = 0, bytes = 0, errors = 0, streamErrors = 0;
+    var busy = 0, apply = 0, deltas = 0;
     final decode = <int>[];
     final staleness = <int>[];
     final firstDelta = Completer<void>();
+    // Completed by the first delta after measuring starts. That delta's
+    // ticks arrived before the window, so it only starts the clock.
+    final windowOpen = Completer<void>();
 
     controller.notifyUi = true;
     await controller.connect(
@@ -281,6 +307,11 @@ class SahiRace extends ChangeNotifier {
       onMetrics: (m) {
         if (!firstDelta.isCompleted) firstDelta.complete();
         if (!measuring) return;
+        if (!windowOpen.isCompleted) {
+          _clock.start();
+          windowOpen.complete();
+          return;
+        }
         ticks += m.ticks;
         bytes += m.payloadBytes;
         busy += m.workerBusyMicros;
@@ -291,8 +322,10 @@ class SahiRace extends ChangeNotifier {
         decode.addAll(m.decodeSamples);
         staleness.add(m.stalenessMicros);
       },
-      onErrors: (n) {
-        if (measuring) errors += n;
+      onErrors: (decode, stream) {
+        if (!windowOpen.isCompleted) return;
+        errors += decode;
+        streamErrors += stream;
       },
     );
     await firstDelta.future.timeout(const Duration(seconds: 10));
@@ -301,8 +334,8 @@ class SahiRace extends ChangeNotifier {
 
     measuring = true;
     _phase = SahiRacePhase.measuring;
-    _clock.start();
     notifyListeners();
+    await windowOpen.future.timeout(const Duration(seconds: 10));
     var nextTrace = traceStep;
     var traceTicks = 0, traceBusy = 0;
     while (_clock.elapsed < _length && !_cancelled) {
@@ -331,6 +364,7 @@ class SahiRace extends ChangeNotifier {
       ticks: ticks,
       payloadBytes: bytes,
       decodeErrors: errors,
+      streamErrors: streamErrors,
       workerBusyMicros: busy,
       applyMicros: apply,
       deltas: deltas,

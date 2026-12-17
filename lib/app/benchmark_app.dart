@@ -5,7 +5,10 @@ import 'bench_theme.dart';
 import 'server_settings.dart';
 
 class BenchmarkApp extends StatefulWidget {
-  const BenchmarkApp({super.key});
+  const BenchmarkApp({super.key, this.initialHost});
+
+  /// Server host to start with; null uses `SERVER_HOST`'s first.
+  final String? initialHost;
 
   @override
   State<BenchmarkApp> createState() => _BenchmarkAppState();
@@ -17,7 +20,7 @@ class _BenchmarkAppState extends State<BenchmarkApp> {
   @override
   void initState() {
     super.initState();
-    _settings = AppSettings();
+    _settings = AppSettings(initialHost: widget.initialHost);
   }
 
   @override

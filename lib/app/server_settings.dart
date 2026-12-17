@@ -21,11 +21,21 @@ bool isValidIPv4(String value) {
 }
 
 class AppSettings extends ChangeNotifier {
-  AppSettings({String? initialHost})
-    : _host = initialHost ?? (_envHost.isEmpty ? '127.0.0.1' : _envHost);
+  AppSettings({String? initialHost}) : _host = initialHost ?? envHosts.first;
 
-  /// Set with `--dart-define=SERVER_HOST=…` to skip typing the IP.
+  /// Set with `--dart-define=SERVER_HOST=…` to skip typing the IP. A
+  /// comma-separated list names every address of the server's computer;
+  /// the app uses the first one it can reach.
   static const String _envHost = String.fromEnvironment('SERVER_HOST');
+
+  /// The hosts from `SERVER_HOST`, or 127.0.0.1 when it is not set.
+  static List<String> get envHosts {
+    final hosts = [
+      for (final h in _envHost.split(','))
+        ?(h.trim().isEmpty ? null : h.trim()),
+    ];
+    return hosts.isEmpty ? const ['127.0.0.1'] : hosts;
+  }
 
   static const int serverPort = 8080;
 

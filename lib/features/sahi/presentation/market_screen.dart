@@ -44,12 +44,16 @@ Color _tone(num? change) => (change ?? 0) < 0 ? Bench.down : Bench.up;
 
 /// One trade seen by a refresh: the chart instrument's last trade then.
 class _Trade {
-  const _Trade(this.timeMillis, this.price, this.qty, this.buy);
+  const _Trade(this.timeMillis, this.price, this.volume, this.up);
 
   final int timeMillis;
   final int price;
-  final int? qty;
-  final bool buy;
+
+  /// Volume traded since the previous refresh; null without one.
+  final int? volume;
+
+  /// Tick rule against the previous row; null for the first row.
+  final bool? up;
 }
 
 /// A trading screen built from the feed: index tape, the chart
@@ -126,9 +130,9 @@ class _MarketScreenState extends State<MarketScreen> {
           price,
           last == null || volume <= last ? null : volume - last,
           prior == null
-              ? true
+              ? null
               : price == prior.price
-              ? prior.buy
+              ? prior.up
               : price > prior.price,
         ),
       );
@@ -330,7 +334,7 @@ class _MarketScreenState extends State<MarketScreen> {
         SectionHeader(
           'Last trades',
           trailing: Text(
-            'one per 200 ms refresh',
+            'one per 200 ms refresh, volume since the last',
             style: Bench.label(12, color: Bench.faint),
           ),
         ),
@@ -976,6 +980,12 @@ class _Trades extends StatelessWidget {
 
   final List<_Trade> trades;
 
+  static Color _tickColor(bool? up) => switch (up) {
+    true => Bench.up,
+    false => Bench.down,
+    null => Bench.text,
+  };
+
   @override
   Widget build(BuildContext context) {
     if (trades.isEmpty) {
@@ -995,7 +1005,7 @@ class _Trades extends StatelessWidget {
           children: [
             Expanded(child: Text('Time', style: head)),
             cell('Price', head, 96),
-            cell('Qty', head, 64),
+            cell('Volume', head, 64),
             cell('Tick', head, 48),
           ],
         ),
@@ -1015,17 +1025,21 @@ class _Trades extends StatelessWidget {
                 ),
                 cell(
                   formatRupees(t.price),
-                  Bench.label(13, color: t.buy ? Bench.up : Bench.down),
+                  Bench.label(13, color: _tickColor(t.up)),
                   96,
                 ),
                 cell(
-                  t.qty == null ? '–' : Fmt.count(t.qty!),
+                  t.volume == null ? '–' : Fmt.count(t.volume!),
                   Bench.label(13, color: Bench.text),
                   64,
                 ),
                 cell(
-                  t.buy ? 'Up' : 'Down',
-                  Bench.label(13, color: t.buy ? Bench.up : Bench.down),
+                  switch (t.up) {
+                    true => 'Up',
+                    false => 'Down',
+                    null => '–',
+                  },
+                  Bench.label(13, color: _tickColor(t.up)),
                   48,
                 ),
               ],

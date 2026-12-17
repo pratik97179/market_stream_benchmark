@@ -88,7 +88,11 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
   void sendDeltaIfWaiting() {
     if (!uiWaiting || !engine.hasPending) return;
     uiWaiting = false;
+    final watch = Stopwatch()..start();
     replyTo.send(engine.takeDelta());
+    // Packing and sending the delta is worker time too. It is counted into
+    // the next delta, so per-tick worker time covers it for both engines.
+    engine.addBusy(watch.elapsedMicroseconds);
   }
 
   final frames = socket.listen(

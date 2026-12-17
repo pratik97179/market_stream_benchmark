@@ -152,6 +152,7 @@ class SahiStore {
         if (tick.hasLastTradeTime()) {
           state.lastTradeTime = tick.lastTradeTime.toInt();
         }
+        _endDepth(state);
         _mark(state.priceSignal);
         _recordCandle(state);
         return true;
@@ -174,6 +175,7 @@ class SahiStore {
         if (tick.hasLastTradeTime()) {
           state.lastTradeTime = tick.lastTradeTime.toInt();
         }
+        _endDepth(state);
         _mark(state.priceSignal);
         _recordCandle(state);
         return true;
@@ -215,16 +217,15 @@ class SahiStore {
   /// Applies a delta from the feed worker (see [SahiDelta]): only the
   /// instruments that changed, newest values each. Does not notify; call
   /// [flush].
+  ///
+  /// Throws [FormatException], before changing any state, when the header
+  /// counts do not match the length of [d].
   void applyDelta(Int64List d) {
-    var o = SahiDelta.headerLength + d[SahiDelta.hDecodeSamples];
+    final chartStart = _checkDelta(d);
+    final chartTicks = d[SahiDelta.hChartTicks];
 
-    // Every chart tick, so candles keep intermediate highs and lows.
-    final chart = byId[chartInstrumentId]!;
-    for (var i = 0, n = d[SahiDelta.hChartTicks]; i < n; i++) {
-      _recordCandleAt(chart, d[o], d[o + 1]);
-      o += 2;
-    }
-
+    // Records before chart ticks, so candles get this delta's volume.
+    var o = chartStart + chartTicks * 2;
     for (var r = 0, n = d[SahiDelta.hRecords]; r < n; r++) {
       final state = byId[d[o]];
       final flags = d[o + 1];
@@ -257,10 +258,65 @@ class SahiStore {
           p += buyLevels * 3;
           state.asks._setFlat(d, p, sellLevels);
           _mark(state.depthSignal);
+        } else {
+          _endDepth(state);
         }
       }
       o += SahiDelta.recordFixed + (buyLevels + sellLevels) * 3;
     }
+
+    // Every chart tick, so candles keep intermediate highs and lows.
+    final chart = byId[chartInstrumentId]!;
+    for (var i = 0, p = chartStart; i < chartTicks; i++, p += 2) {
+      _recordCandleAt(chart, d[p], d[p + 1]);
+    }
+  }
+
+  /// Walks the header and record lengths of [d] without reading values;
+  /// returns where its chart ticks start.
+  static int _checkDelta(Int64List d) {
+    if (d.length < SahiDelta.headerLength) {
+      throw const FormatException('Delta shorter than its header');
+    }
+    final samples = d[SahiDelta.hDecodeSamples];
+    final chartTicks = d[SahiDelta.hChartTicks];
+    final records = d[SahiDelta.hRecords];
+    if (samples < 0 || chartTicks < 0 || records < 0) {
+      throw const FormatException('Negative count in delta header');
+    }
+    final chartStart = SahiDelta.headerLength + samples;
+    var o = chartStart + chartTicks * 2;
+    for (var r = 0; r < records; r++) {
+      if (o + SahiDelta.recordFixed > d.length) {
+        throw const FormatException('Delta record past the end');
+      }
+      final levels = d[o + 11] + d[o + 12];
+      if (d[o + 11] < 0 || d[o + 12] < 0) {
+        throw const FormatException('Negative depth level count');
+      }
+      o += SahiDelta.recordFixed + levels * 3;
+    }
+    if (o != d.length) {
+      throw const FormatException('Delta length does not match its header');
+    }
+    return chartStart;
+  }
+
+  /// A tick without a book ends depth mode: drop the old book rather than
+  /// show it as current.
+  void _endDepth(SahiInstrumentState state) {
+    if (state.bids.count == 0 &&
+        state.asks.count == 0 &&
+        state.totalBuyQty == 0 &&
+        state.totalSellQty == 0) {
+      return;
+    }
+    state
+      ..bids.count = 0
+      ..asks.count = 0
+      ..totalBuyQty = 0
+      ..totalSellQty = 0;
+    _mark(state.depthSignal);
   }
 
   void _recordCandle(SahiInstrumentState state) {

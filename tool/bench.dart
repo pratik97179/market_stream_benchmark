@@ -20,12 +20,14 @@ Options:
   --load <name>         heavy (default) | normal: how many instruments the
                         feed streams.
   --duration <s>        Seconds per engine per round (default 20).
-  --rounds <n>          Rounds; each runs both engines (default 5).
+  --rounds <n>          Rounds; each runs both engines (default 4). Even,
+                        so each engine goes first equally often.
   --quick               Shorthand for --rounds 1 --duration 10 (a smoke
                         test, not a result to publish).
   --host <ip>           Address the phone uses to reach this machine.
-                        Default: 127.0.0.1 over adb for Android, this
-                        machine's LAN address for iOS.
+                        Default: 127.0.0.1 over adb for Android; for iOS
+                        every address of this machine, and the app uses
+                        the first it can reach (USB or Wi-Fi).
   --name <text>         Device name for the report (default: detected).
   --chip <text>         Chip for the report (default: detected if possible).
   --notes <text>        Anything worth recording (battery, thermal, ...).
@@ -48,7 +50,10 @@ Future<void> main(List<String> argv) async {
 
   final quick = args.containsKey('quick');
   final duration = int.parse(args['duration'] ?? (quick ? '10' : '20'));
-  final rounds = int.parse(args['rounds'] ?? (quick ? '1' : '5'));
+  final rounds = int.parse(args['rounds'] ?? (quick ? '1' : '4'));
+  if (!quick && (rounds < 2 || rounds.isOdd)) {
+    _fail('--rounds must be even, so each engine goes first equally often.');
+  }
   final load = args['load'] ?? 'heavy';
   if (!_loads.contains(load)) _fail('Unknown --load "$load".');
 
@@ -66,11 +71,13 @@ Future<void> main(List<String> argv) async {
   if (args['name'] != null) info['name'] = args['name'];
   if (args['chip'] != null) info['chip'] = args['chip'];
 
-  final host = args['host'] ?? (isAndroid ? '127.0.0.1' : await _lanAddress());
+  final host =
+      args['host'] ??
+      (isAndroid ? '127.0.0.1' : (await _localAddresses()).join(','));
   final connection = isAndroid && host == '127.0.0.1'
       ? 'USB cable (adb reverse tcp:$_port tcp:$_port), app connects to '
             '127.0.0.1'
-      : 'Network (Wi-Fi/LAN): app connects to this machine';
+      : 'App connects to the first reachable of: $host';
 
   final flutter = await _flutterVersion();
   final environmentBase = {
@@ -88,9 +95,7 @@ Future<void> main(List<String> argv) async {
   print('Device:     ${info['name']} (${info['os']})');
   print('Connection: $connection');
   print('Flutter:    ${flutter['version']}');
-  print(
-    'Suite:      $rounds rounds × 2 engines × ${duration}s, $load load',
-  );
+  print('Suite:      $rounds rounds × 2 engines × ${duration}s, $load load');
   print('');
 
   if (isAndroid) {
@@ -388,19 +393,24 @@ Future<String?> _gitCommit() async {
   }
 }
 
-Future<String> _lanAddress() async {
+/// Every non-loopback IPv4 address of this machine. A phone reaches it
+/// over whichever link it has (USB, Wi-Fi, Ethernet), so the app gets them
+/// all and uses the first it can connect to.
+Future<List<String>> _localAddresses() async {
+  // Link-local too: a USB-connected iPhone reaches this machine on 169.254.
   final interfaces = await NetworkInterface.list(
     type: InternetAddressType.IPv4,
+    includeLinkLocal: true,
   );
-  interfaces.sort(
-    (a, b) => (a.name == 'en0' ? 0 : 1) - (b.name == 'en0' ? 0 : 1),
-  );
-  for (final interface in interfaces) {
-    for (final address in interface.addresses) {
-      if (!address.isLoopback) return address.address;
-    }
+  final addresses = [
+    for (final interface in interfaces)
+      for (final address in interface.addresses)
+        if (!address.isLoopback) address.address,
+  ];
+  if (addresses.isEmpty) {
+    _fail('Could not find this machine\'s addresses; pass --host <ip>.');
   }
-  _fail('Could not find this machine\'s LAN address; pass --host <ip>.');
+  return addresses;
 }
 
 // ---- Helpers ----------------------------------------------------------------

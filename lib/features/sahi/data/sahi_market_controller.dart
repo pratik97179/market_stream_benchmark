@@ -63,7 +63,7 @@ class SahiMarketController {
   bool _disposed = false;
   bool _flushScheduled = false;
   void Function(SahiDeltaMetrics metrics)? _onMetrics;
-  void Function(int errors)? _onErrors;
+  void Function(int decodeErrors, int streamErrors)? _onErrors;
   void Function(SahiFrameSample sample)? _onFrame;
 
   Stream<bool> get connectionUpdates => _connectionUpdates.stream;
@@ -90,7 +90,7 @@ class SahiMarketController {
     required SahiEngineKind engine,
     SahiLoad load = SahiLoad.normal,
     void Function(SahiDeltaMetrics metrics)? onMetrics,
-    void Function(int errors)? onErrors,
+    void Function(int decodeErrors, int streamErrors)? onErrors,
     void Function(SahiFrameSample sample)? onFrame,
     bool inspect = false,
   }) async {
@@ -193,11 +193,22 @@ class SahiMarketController {
 
   void _onDelta(Int64List delta) {
     final applyWatch = Stopwatch()..start();
-    store.applyDelta(delta);
+    try {
+      store.applyDelta(delta);
+    } on FormatException catch (error) {
+      // A malformed delta means the worker is broken: stop pulling and
+      // report the feed as down instead of stalling while 'connected'.
+      print('[SahiWorker] bad delta: ${error.message}');
+      _setConnected(false);
+      return;
+    }
     applyWatch.stop();
 
-    final errors = delta[SahiDelta.hDecodeErrors];
-    if (errors > 0) _onErrors?.call(errors);
+    final decodeErrors = delta[SahiDelta.hDecodeErrors];
+    final streamErrors = delta[SahiDelta.hStreamErrors];
+    if (decodeErrors > 0 || streamErrors > 0) {
+      _onErrors?.call(decodeErrors, streamErrors);
+    }
     final ticks = delta[SahiDelta.hTicks];
     if (ticks > 0) {
       _onMetrics?.call(

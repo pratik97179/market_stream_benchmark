@@ -23,7 +23,7 @@ class SahiLiveSample {
 
   final SahiEngineKind engine;
 
-  /// Worker time per tick (decode plus coalesce), µs.
+  /// Worker time per tick (decode, coalesce and delta packing), µs.
   final double microsPerTick;
   final double ticksPerSecond;
   final double bytesPerSecond;
@@ -34,7 +34,8 @@ class SahiLiveSample {
   /// Median decode time per tick, µs.
   final int decodeP50;
 
-  /// Median age of a tick when the UI applied it, µs.
+  /// Median over deltas of the oldest tick's age when the UI applied its
+  /// delta, µs. Mostly frame pacing: one delta is pulled per frame.
   final int ageP50Micros;
 }
 
@@ -70,6 +71,7 @@ class SahiLiveFeed extends ChangeNotifier {
 
   final List<SahiLiveSample> _history = [];
   int _decodeErrors = 0;
+  int _streamErrors = 0;
   int _totalTicks = 0;
   int _totalBytes = 0;
   bool _inspecting = false;
@@ -93,6 +95,9 @@ class SahiLiveFeed extends ChangeNotifier {
   /// Malformed frames since the current connection opened.
   int get decodeErrors => _decodeErrors;
 
+  /// Error messages from the server since the current connection opened.
+  int get streamErrors => _streamErrors;
+
   /// Ticks and payload bytes since the current connection opened.
   int get totalTicks => _totalTicks;
   int get totalBytes => _totalBytes;
@@ -103,7 +108,9 @@ class SahiLiveFeed extends ChangeNotifier {
   void setInspecting(bool on) {
     if (on == _inspecting) return;
     _inspecting = on;
-    controller.setInspect(on);
+    // While suspended a race owns the controller; don't sample its frames.
+    // [_connect] sends the current state when the feed comes back.
+    if (!_suspended) controller.setInspect(on);
     notifyListeners();
   }
 
@@ -146,6 +153,7 @@ class SahiLiveFeed extends ChangeNotifier {
     final attempt = ++_attempt;
     _stopWindow();
     _decodeErrors = 0;
+    _streamErrors = 0;
     _totalTicks = 0;
     _totalBytes = 0;
     frames.clear();
@@ -156,7 +164,10 @@ class SahiLiveFeed extends ChangeNotifier {
         server: server,
         engine: _engine,
         onMetrics: _onMetrics,
-        onErrors: (n) => _decodeErrors += n,
+        onErrors: (decode, stream) {
+          _decodeErrors += decode;
+          _streamErrors += stream;
+        },
         onFrame: frames.add,
         inspect: _inspecting,
       );

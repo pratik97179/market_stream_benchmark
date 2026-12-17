@@ -13,11 +13,12 @@ use std::collections::HashMap;
 use prost::Message;
 use proto::{DepthLevel, ServerMessage, server_message::Payload};
 
-/// Version of the FFI surface. Bump it whenever an exported function changes,
-/// so the Dart side can tell which engine build it loaded.
+/// Version of the FFI surface. Bump it whenever an exported function or the
+/// delta layout changes, so the Dart side can tell which engine build it
+/// loaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn sahi_engine_abi_version() -> u32 {
-    2
+    3
 }
 
 // Delta layout, mirrored from SahiDelta.
@@ -29,7 +30,8 @@ const H_RECORDS: usize = 4;
 const H_DECODE_SAMPLES: usize = 5;
 const H_CHART_TICKS: usize = 6;
 const H_DECODE_ERRORS: usize = 7;
-const HEADER_LENGTH: usize = 8;
+const H_STREAM_ERRORS: usize = 8;
+const HEADER_LENGTH: usize = 9;
 const RECORD_FIXED: usize = 13;
 
 const FLAG_LAST_TRADE_TIME: i64 = 1;
@@ -95,6 +97,7 @@ pub struct Engine {
     worker_busy_micros: i64,
     oldest_receive_micros: i64,
     decode_errors: i64,
+    stream_errors: i64,
     decode_samples: Vec<i64>,
     chart_ticks: Vec<i64>,
 
@@ -118,6 +121,7 @@ impl Engine {
             worker_busy_micros: 0,
             oldest_receive_micros: 0,
             decode_errors: 0,
+            stream_errors: 0,
             decode_samples: Vec::new(),
             chart_ticks: Vec::new(),
             input: Vec::new(),
@@ -158,8 +162,9 @@ impl Engine {
                     }
                     None => 0,
                 };
-                // Keep fields from richer modes; LTP ticks only refresh the price.
-                slot.flags = (slot.flags & !FLAG_LAST_TRADE_TIME) | flags;
+                // Keep quote fields; LTP ticks only refresh the price. A book
+                // comes only with depth ticks, so an LTP tick ends depth mode.
+                slot.flags = (slot.flags & !(FLAG_LAST_TRADE_TIME | FLAG_DEPTH)) | flags;
                 let time = slot.last_trade_time;
                 self.touch(s, t.last_trade_price, time);
             }
@@ -170,7 +175,8 @@ impl Engine {
                 slot.volume = t.volume_today;
                 slot.dpr_upper = t.dpr_upper;
                 slot.dpr_lower = t.dpr_lower;
-                let mut f = FLAG_QUOTE | (slot.flags & FLAG_DEPTH);
+                // A quote tick ends depth mode: the old book is not sent on.
+                let mut f = FLAG_QUOTE;
                 if let Some(time) = t.last_trade_time {
                     slot.last_trade_time = time;
                     f |= FLAG_LAST_TRADE_TIME;
@@ -217,7 +223,7 @@ impl Engine {
                 self.touch(s, ltp, time);
             }
             Some(Payload::Error(_)) => {
-                self.decode_errors += 1;
+                self.stream_errors += 1;
                 return;
             }
             Some(Payload::Ack(_)) | None => return,
@@ -240,7 +246,10 @@ impl Engine {
     }
 
     pub fn has_pending(&self) -> bool {
-        self.ticks > 0 || self.decode_errors > 0 || !self.changed.is_empty()
+        self.ticks > 0
+            || self.decode_errors > 0
+            || self.stream_errors > 0
+            || !self.changed.is_empty()
     }
 
     fn slot(&mut self, id: i64) -> usize {
@@ -279,6 +288,7 @@ impl Engine {
         out[H_DECODE_SAMPLES] = self.decode_samples.len() as i64;
         out[H_CHART_TICKS] = (self.chart_ticks.len() / 2) as i64;
         out[H_DECODE_ERRORS] = self.decode_errors;
+        out[H_STREAM_ERRORS] = self.stream_errors;
         out.extend_from_slice(&self.decode_samples);
         out.extend_from_slice(&self.chart_ticks);
 
@@ -317,6 +327,7 @@ impl Engine {
         self.payload_bytes = 0;
         self.worker_busy_micros = 0;
         self.decode_errors = 0;
+        self.stream_errors = 0;
         &self.out
     }
 }
@@ -459,15 +470,15 @@ mod tests {
         feed(&mut e, Payload::Error(StreamError { code: "x".into(), message: "y".into() }));
 
         let d = e.take_delta().to_vec();
-        assert_eq!(&d[..HEADER_LENGTH], &[3, d[1], 0, 100, 2, 3, 1, 1]);
-        assert_eq!(&d[8..11], &[3, 3, 3]); // decode samples
-        assert_eq!(&d[11..13], &[100, 9]); // chart tick
-        let r = 13;
+        assert_eq!(&d[..HEADER_LENGTH], &[3, d[1], 0, 100, 2, 3, 1, 0, 1]);
+        assert_eq!(&d[9..12], &[3, 3, 3]); // decode samples
+        assert_eq!(&d[12..14], &[100, 9]); // chart tick
+        let r = 14;
         assert_eq!(&d[r..r + RECORD_FIXED], &[7, FLAG_LAST_TRADE_TIME, 100, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let r = r + RECORD_FIXED;
-        // The quote keeps the earlier depth flag and book, drops OI.
-        assert_eq!(&d[r..r + RECORD_FIXED], &[8, FLAG_QUOTE | FLAG_DEPTH, 55, 0, 0, 0, 0, 4, 0, 0, 0, 1, 2]);
-        assert_eq!(&d[r + RECORD_FIXED..], &[49, 10, 2, 51, 11, 3, 52, 12, 4]);
+        // The quote ends depth mode: no depth flag, no book, no OI flag.
+        assert_eq!(&d[r..r + RECORD_FIXED], &[8, FLAG_QUOTE, 55, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0]);
+        assert_eq!(d.len(), r + RECORD_FIXED);
         assert!(!e.has_pending());
     }
 
