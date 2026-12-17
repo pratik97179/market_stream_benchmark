@@ -126,11 +126,17 @@ class SahiMarketController {
         _setConnected(true);
         if (!connected.isCompleted) connected.complete();
         _pull();
-      } else if (message is String) {
-        print('[SahiWorker] $message');
+      } else if (message is String || message is List || message == null) {
+        // A String is the worker's own error or 'closed'. A List is an
+        // uncaught error ([error, stack]) and null is the isolate exiting,
+        // both sent by the runtime through onError and onExit.
+        final reason = message is List
+            ? 'worker error: ${message.first}'
+            : message ?? 'worker exited';
+        print('[SahiWorker] $reason');
         _setConnected(false);
         if (!connected.isCompleted) {
-          connected.completeError(StateError(message));
+          connected.completeError(StateError('$reason'));
         }
       }
     });
@@ -145,6 +151,8 @@ class SahiMarketController {
         replyTo: replies.sendPort,
         inspect: inspect,
       ),
+      onError: replies.sendPort,
+      onExit: replies.sendPort,
       debugName: 'sahi-feed-worker',
     );
     if (generation != _generation) {
