@@ -1,38 +1,11 @@
 # Market Stream Benchmark
 
-How much faster is a **Rust** engine than **Dart** at handling a real-time
-market feed inside a Flutter app? Both engines read the same Protobuf feed,
-shaped like an Indian broker's, on a real phone.
-
-## Result: Rust needs 3.7× less worker time per tick
-
-iPhone 16 Pro, heavy load (1,000 instruments, ~4,000 messages per second),
-5 rounds × 20 s per engine, medians of rounds:
-
-| | Dart | Rust |
-|---|---:|---:|
-| **Worker time per tick** (decode + coalesce) | 4.59 µs | **1.24 µs** |
-| Decode per tick, p95 | 12.0 µs | 2.00 µs |
-| Decode per tick, p99 | 34.0 µs | 9.00 µs |
-| Worker isolate busy | 1.8 % | 0.5 % |
-| Tick age when the UI applies it, median | 6.7 ms | 6.7 ms |
-
-Rust cuts the worker's CPU time to about a quarter. Ticks still reach the UI
-equally fast, because the worker was never the bottleneck: both engines hand
-the UI one update per frame. On this phone the gain shows up as CPU and
-battery, not smoothness.
+A Flutter trading app that measures how a **Rust** engine and a **Dart** engine
+handle a real-time Protobuf market feed on a real phone. Both engines read the
+same feed, shaped like an Indian broker's; the app shows what each one costs.
 
 What is compared is **library plus language**: Dart's `package:protobuf`
-against Rust's `prost`, each with the same coalescing logic. It is one run on
-one phone; Android is not measured yet. The full report is in
-[results/](results/2026-12-16T00-11_iphone-16-pro_rust-vs-dart/REPORT.md).
-
-### Earlier finding: JSON vs Protobuf
-
-Before the Rust work, this project measured the data format.
-Protobuf used 84 % less data and 39–55 % less decoding CPU than JSON, but moved
-the frame rate by only 1–2 fps; how the app was built mattered far more. See
-[FINDINGS.md](FINDINGS.md).
+against Rust's `prost`, each with the same coalescing logic.
 
 ## How it works
 
@@ -46,39 +19,42 @@ feed server ──WebSocket──▶ worker isolate ──one delta per frame─
 - **Rust engine:** the worker copies each frame into native memory; Rust decodes
   it with `prost` and coalesces, called through FFI.
 - Both emit the identical delta (one `Int64List`), so everything after the
-  worker is the same code. A test checks the two engines produce identical
-  deltas for the same feed.
+  worker is the same code.
+- The UI applies at most one delta per frame to the store.
 
-The app has three screens: **Live** (switch between the Dart and Rust engines
-and watch their cost as the feed streams),
-**Market** (the feed as a trading screen: price, chart, order book) and
-**Race** (times both engines on the same feed, alternating).
+## Screens
 
-## Reproducing
+- **Engines:** switch between Dart and Rust and watch their cost live: worker
+  time per tick, throughput, decode time, tick age, CPU and memory.
+- **Market:** the feed as a trading screen: index tape, candles, order book,
+  watchlist and last trades.
+- **Feed:** the raw frames as they arrive, filterable by type and instrument;
+  tap one to see it decoded or as hex. Sampled at up to 20 frames a second,
+  only while the screen is open.
+- **Benchmark:** runs both engines on the same feed, alternating, and shows the
+  medians, Rust's change against Dart, the decode distribution and every run.
 
-### What you need
+## Requirements
 
-- Flutter (my runs used **3.47.9**)
+- Flutter
 - [rustup](https://rustup.rs). The pinned toolchain (`rust/rust-toolchain.toml`)
   and its iOS and Android targets install on the first build.
 - A **physical** phone. Simulators don't represent real phone performance.
 - Android: USB debugging on, phone connected by USB.
-- iPhone: Xcode, signing set up (open `ios/Runner.xcworkspace`, pick your team
-  under *Signing & Capabilities*), phone on the same Wi-Fi as your computer.
-  A USB cable is more reliable than wireless debugging.
+- iPhone: Xcode and signing set up (open `ios/Runner.xcworkspace`, pick your
+  team under *Signing & Capabilities*). Use a USB cable, or the same Wi-Fi as
+  your computer.
 
-### Run it
+## Run the benchmark
 
 ```bash
-git clone https://github.com/pratik97179/market_stream_benchmark.git
-cd market_stream_benchmark
 flutter pub get
-flutter devices                      # find your phone's id
+flutter devices
 dart run tool/bench.dart -d <device-id>
 ```
 
-This starts the feed server on your computer, builds the app in profile mode,
-runs the race, and writes:
+Take `<device-id>` from the `flutter devices` output. This starts the feed
+server, builds the app in profile mode, runs both engines and writes:
 
 ```
 results/<date>_<device>_rust-vs-dart/
@@ -91,53 +67,71 @@ results/<date>_<device>_rust-vs-dart/
 |---|---|
 | `--load heavy\|normal` | 1,000 instruments (default) or 100 |
 | `--rounds <n>`, `--duration <s>` | Default 5 rounds × 20 s per engine |
-| `--quick` | 1 round of 10 s. A smoke test, not a result to publish |
+| `--quick` | 1 round of 10 s, a smoke test |
 | `--notes "..."` | Recorded in the report, e.g. battery or thermal state |
 | `--host <ip>` | Address the phone uses to reach your computer |
 
-`dart run tool/bench.dart --help` lists everything.
+`dart run tool/bench.dart --help` lists everything. For comparable numbers keep
+the phone plugged in and cool, close other apps and don't touch it during the
+run.
 
-**For results you can compare:** keep the phone plugged in and cool, close other
-apps, leave the screen on and don't touch it during the run.
+## Run the app by hand
 
-### Running by hand
+Start the feed server and leave it running:
 
 ```bash
 dart run tool/feed_server.dart
-flutter run --profile --dart-define=SERVER_HOST=<your computer's IP>
 ```
 
-Open **Race** and tap *Start race*. For Android on USB, run
-`adb reverse tcp:8080 tcp:8080` and keep the default host (`127.0.0.1`).
+iPhone: in a second terminal, pass your computer's Wi-Fi address (this looks it
+up on macOS):
+
+```bash
+flutter run --profile --dart-define=SERVER_HOST=$(ipconfig getifaddr en0)
+```
+
+Android over USB: forward the port and keep the default host:
+
+```bash
+adb reverse tcp:8080 tcp:8080
+flutter run --profile
+```
+
+If `flutter run` stays on *Installing and launching* over Wi-Fi, the app is
+still running. Allow *Local Network* for the app in the iPhone's Settings, or
+use a USB cable.
+
+## Tests
+
+```bash
+dart analyze
+flutter test
+cd rust && cargo test
+```
+
+They check that both engines emit identical deltas and handle errors the same
+way, that the bundled Rust library matches the bindings, the feed generator,
+the store and the screens.
 
 ## Project layout
 
 ```
 rust/                     Rust engine: prost messages (src/proto.rs), FFI (src/lib.rs)
 hook/build.dart           builds rust/ into the app (native_toolchain_rust)
-proto/                    message schema (Sahi-shaped)
+proto/                    message schema
 lib/
-  app/                    shell, theme, server settings
-  features/sahi/data/     feed worker, Dart and Rust engines, FFI bindings, race
+  app/                    shell, theme, shared widgets, server settings
+  features/sahi/data/     feed worker, Dart and Rust engines, FFI bindings,
+                          benchmark runner, runtime probe, frame log
   features/sahi/domain/   instrument universe, store
-  features/sahi/presentation/   Live, Market and Race screens
+  features/sahi/presentation/   Engines, Market, Feed and Benchmark screens
 tool/
-  bench.dart              one-command race runner
+  bench.dart              one-command benchmark runner
   feed_server.dart        standalone feed server
-  report.dart             regenerates reports and the results index
-results/                  recorded runs (see results/README.md)
+  report.dart             regenerates the reports in results/
+results/                  benchmark runs
 test/                     unit and widget tests
 ```
-
-## Tests
-
-```bash
-flutter test
-```
-
-They check that the Rust and Dart engines emit identical deltas and handle
-errors the same way, that the bundled Rust library matches the bindings, the
-feed generator, the store, and the app's screens.
 
 ## Changing the message schema
 
@@ -146,7 +140,7 @@ match the `.proto` field by field.
 
 ```bash
 protoc --dart_out=lib/generated -Iproto proto/sahi_marketdata.proto
-rm lib/generated/*.pbjson.dart   # descriptor constants; the app doesn't use them
+rm lib/generated/*.pbjson.dart
 ```
 
 Then update `rust/src/proto.rs` to match.
