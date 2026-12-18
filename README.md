@@ -67,6 +67,7 @@ results/<date>_<device>_rust-vs-dart/
 |---|---|
 | `--load heavy\|normal` | 1,000 instruments (default) or 100 |
 | `--rounds <n>`, `--duration <s>` | Default 4 rounds × 20 s per engine; rounds must be even |
+| `--screen benchmark\|market\|feed` | Tab on screen during the runs, whose frames give fps (default `benchmark`). Use `market` for the trading screen |
 | `--quick` | 1 round of 10 s, a smoke test |
 | `--notes "..."` | Recorded in the report, e.g. battery or thermal state |
 | `--host <ip>` | Address the phone uses to reach your computer |
