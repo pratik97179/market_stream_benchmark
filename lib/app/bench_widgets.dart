@@ -262,3 +262,57 @@ void paintText(
     at - Offset((align.x + 1) / 2 * tp.width, (align.y + 1) / 2 * tp.height),
   );
 }
+
+/// Rebuilds [builder] only when [select] returns a value that differs (by
+/// `==`) from the one it last built with, however often [listenable]
+/// notifies. For parts of a screen that read a fast notifier but change
+/// rarely; a record makes a good multi-field key.
+class ListenableSelector<T> extends StatefulWidget {
+  const ListenableSelector({
+    super.key,
+    required this.listenable,
+    required this.select,
+    required this.builder,
+  });
+
+  final Listenable listenable;
+  final T Function() select;
+  final WidgetBuilder builder;
+
+  @override
+  State<ListenableSelector<T>> createState() => _ListenableSelectorState<T>();
+}
+
+class _ListenableSelectorState<T> extends State<ListenableSelector<T>> {
+  late T _value = widget.select();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.listenable.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(ListenableSelector<T> old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.listenable, widget.listenable)) {
+      old.listenable.removeListener(_changed);
+      widget.listenable.addListener(_changed);
+    }
+    _value = widget.select();
+  }
+
+  @override
+  void dispose() {
+    widget.listenable.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    final value = widget.select();
+    if (value != _value) setState(() => _value = value);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}

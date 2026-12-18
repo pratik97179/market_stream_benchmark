@@ -49,141 +49,168 @@ class _RaceScreenState extends State<RaceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.race,
-      builder: (context, _) {
-        final race = widget.race;
-        final running = race.running;
-        return ListView(
-          padding: const EdgeInsets.only(top: 12, bottom: 24),
+    final race = widget.race;
+    // The race notifies on every trace step. Only the phase, the timeline,
+    // the trace and the error follow it; the controls change when a race
+    // starts or ends, and the results when a run finishes.
+    Widget onRace(WidgetBuilder builder) => ListenableBuilder(
+      listenable: race,
+      builder: (context, _) => builder(context),
+    );
+    Widget onRuns(WidgetBuilder builder) => ListenableSelector(
+      listenable: race,
+      select: () => (race.runs.length, race.runs.lastOrNull),
+      builder: builder,
+    );
+
+    return ListView(
+      padding: const EdgeInsets.only(top: 12, bottom: 24),
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
+            Expanded(child: Text('Benchmark', style: Bench.heading(22))),
+            onRace(
+              (context) => Text(
+                _phaseText(race),
+                style: Bench.label(12.5, color: _phaseColor(race), weight: 600),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Both engines read the same Protobuf feed, one after the '
+          'other. Each round swaps who goes first.',
+          style: Bench.heading(13, color: Bench.dim, weight: 400, height: 1.4),
+        ),
+        const SizedBox(height: 18),
+        ListenableSelector(
+          listenable: race,
+          select: () => (race.running, race.seconds, race.schedule.length),
+          builder: (context) {
+            final running = race.running;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(child: Text('Benchmark', style: Bench.heading(22))),
-                Text(
-                  _phaseText(race),
-                  style: Bench.label(
-                    12.5,
-                    color: _phaseColor(race),
-                    weight: 600,
+                _Field(
+                  'Load',
+                  Segmented<SahiLoad>(
+                    values: SahiLoad.values,
+                    selected: _load,
+                    enabled: !running,
+                    label: (l) => l == SahiLoad.heavy ? 'Heavy' : 'Normal',
+                    onSelect: (l) => setState(() => _load = l),
+                  ),
+                ),
+                _Field(
+                  'Run length',
+                  Segmented<int>(
+                    values: _durations,
+                    selected: running ? race.seconds : _seconds,
+                    enabled: !running,
+                    label: (s) => '${s}s',
+                    onSelect: (s) => setState(() => _seconds = s),
+                  ),
+                ),
+                _Field(
+                  'Rounds',
+                  Segmented<int>(
+                    values: _roundChoices,
+                    selected: running ? race.schedule.length ~/ 2 : _rounds,
+                    enabled: !running,
+                    label: (r) => '$r',
+                    onSelect: (r) => setState(() => _rounds = r),
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Both engines read the same Protobuf feed, one after the '
-              'other. Each round swaps who goes first.',
-              style: Bench.heading(
-                13,
-                color: Bench.dim,
-                weight: 400,
-                height: 1.4,
-              ),
-            ),
-            const SizedBox(height: 18),
-            _Field(
-              'Load',
-              Segmented<SahiLoad>(
-                values: SahiLoad.values,
-                selected: _load,
-                enabled: !running,
-                label: (l) => l == SahiLoad.heavy ? 'Heavy' : 'Normal',
-                onSelect: (l) => setState(() => _load = l),
-              ),
-            ),
-            _Field(
-              'Run length',
-              Segmented<int>(
-                values: _durations,
-                selected: running ? race.seconds : _seconds,
-                enabled: !running,
-                label: (s) => '${s}s',
-                onSelect: (s) => setState(() => _seconds = s),
-              ),
-            ),
-            _Field(
-              'Rounds',
-              Segmented<int>(
-                values: _roundChoices,
-                selected: running ? race.schedule.length ~/ 2 : _rounds,
-                enabled: !running,
-                label: (r) => '$r',
-                onSelect: (r) => setState(() => _rounds = r),
-              ),
-            ),
-            const SizedBox(height: 18),
-            _Timeline(
-              race: race,
-              plannedSeconds: _seconds,
-              plannedRounds: _rounds,
-            ),
-            const SizedBox(height: 16),
-            running
-                ? BenchButton(
-                    label: 'Stop benchmark',
-                    color: Bench.down,
-                    onTap: widget.onStop,
-                  )
-                : BenchButton(
-                    label: race.runs.isEmpty ? 'Run benchmark' : 'Run again',
-                    primary: true,
-                    onTap: () => widget.onStart(_seconds, _rounds, _load),
-                  ),
-            if (race.error != null) ...[
-              const SizedBox(height: 10),
-              Text(race.error!, style: Bench.mono(10.5, color: Bench.down)),
+            );
+          },
+        ),
+        const SizedBox(height: 18),
+        onRace(
+          (context) => _Timeline(
+            race: race,
+            plannedSeconds: _seconds,
+            plannedRounds: _rounds,
+          ),
+        ),
+        const SizedBox(height: 16),
+        ListenableSelector(
+          listenable: race,
+          select: () => (race.running, race.runs.isEmpty, race.error),
+          builder: (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              race.running
+                  ? BenchButton(
+                      label: 'Stop benchmark',
+                      color: Bench.down,
+                      onTap: widget.onStop,
+                    )
+                  : BenchButton(
+                      label: race.runs.isEmpty ? 'Run benchmark' : 'Run again',
+                      primary: true,
+                      onTap: () => widget.onStart(_seconds, _rounds, _load),
+                    ),
+              if (race.error != null) ...[
+                const SizedBox(height: 10),
+                Text(race.error!, style: Bench.mono(10.5, color: Bench.down)),
+              ],
             ],
-            const SizedBox(height: 32),
-            SectionHeader(
-              'Trace',
-              trailing: Text(
-                'Worker µs per tick, 250 ms windows',
-                style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        const SizedBox(height: 32),
+        SectionHeader(
+          'Trace',
+          trailing: Text(
+            'Worker µs per tick, 250 ms windows',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 170,
+          child: onRace(
+            (context) => CustomPaint(
+              size: Size.infinite,
+              painter: _TracePainter(
+                race,
+                race.running || race.runs.isNotEmpty ? race.seconds : _seconds,
               ),
             ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 170,
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: _TracePainter(
-                  race,
-                  running || race.runs.isNotEmpty ? race.seconds : _seconds,
-                ),
-              ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        const _Legend(note: 'Earlier runs faded'),
+        const SizedBox(height: 32),
+        onRuns((context) => _Results(race: race)),
+        const SizedBox(height: 32),
+        SectionHeader(
+          'Decode distribution',
+          trailing: Text(
+            'Share of ticks, all runs',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 150,
+          child: onRuns(
+            (context) => CustomPaint(
+              size: Size.infinite,
+              painter: _HistogramPainter(_histogramFor(race)),
             ),
-            const SizedBox(height: 6),
-            const _Legend(note: 'Earlier runs faded'),
-            const SizedBox(height: 32),
-            _Results(race: race),
-            const SizedBox(height: 32),
-            SectionHeader(
-              'Decode distribution',
-              trailing: Text(
-                'Share of ticks, all runs',
-                style: Bench.label(12, color: Bench.faint),
-              ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 150,
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: _HistogramPainter(_histogramFor(race)),
-              ),
-            ),
-            const SizedBox(height: 6),
-            const _Legend(note: '1 bar = 1 µs'),
-            const SizedBox(height: 32),
-            _RunLog(race: race),
-            const SizedBox(height: 32),
-            _Checks(race: race),
-          ],
-        );
-      },
+          ),
+        ),
+        const SizedBox(height: 6),
+        const _Legend(note: '1 bar = 1 µs'),
+        const SizedBox(height: 32),
+        onRuns((context) => _RunLog(race: race)),
+        const SizedBox(height: 32),
+        onRuns((context) => _Checks(race: race)),
+      ],
     );
   }
 

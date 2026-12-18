@@ -37,6 +37,12 @@ class _FeedScreenState extends State<FeedScreen> {
   final TextEditingController _search = TextEditingController();
   late final SahiUniverse _universe = widget.feed.controller.store.universe;
 
+  // Built once, so the builders below keep one subscription each.
+  late final Listenable _results = Listenable.merge([
+    widget.feed.frames,
+    _search,
+  ]);
+
   bool _visible = false;
   bool _paused = false;
   String? _type;
@@ -77,159 +83,202 @@ class _FeedScreenState extends State<FeedScreen> {
     return q.isEmpty || _symbol(e.instrumentId).contains(q);
   }
 
+  /// Sampled frames that pass the type filter and search, newest first.
+  List<SahiFrameEntry> _shown() {
+    final entries = widget.feed.frames.entries;
+    return [
+      for (var i = entries.length - 1; i >= 0; i--)
+        if (_matches(entries[i])) entries[i],
+    ];
+  }
+
+  /// The tapped frame while it is still sampled, else the newest shown.
+  SahiFrameEntry? _selectedIn(List<SahiFrameEntry> shown) {
+    final picked = _selected;
+    if (picked != null && widget.feed.frames.entries.contains(picked)) {
+      return picked;
+    }
+    return shown.isEmpty ? null : shown.first;
+  }
+
+  bool get _live => widget.feed.status == SahiFeedStatus.live && !widget.racing;
+
   @override
   Widget build(BuildContext context) {
     final feed = widget.feed;
-    return ListenableBuilder(
-      listenable: Listenable.merge([feed, feed.frames, _search]),
-      builder: (context, _) {
-        final controller = feed.controller;
-        final s = feed.latest;
-        final live = feed.status == SahiFeedStatus.live && !widget.racing;
-        final scenario = SahiScenario.forLoad(
-          (controller.load ?? SahiLoad.normal).name,
-        );
-        final entries = feed.frames.entries;
-        final shown = [
-          for (var i = entries.length - 1; i >= 0; i--)
-            if (_matches(entries[i])) entries[i],
-        ];
-        final selected = _selected != null && entries.contains(_selected)
-            ? _selected!
-            : shown.isEmpty
-            ? null
-            : shown.first;
-        final since = controller.connectedAt;
+    // Connection and engine changes rebuild the status lines, sampled
+    // frames the chips and table, search the table and details. The rest
+    // is built only with this screen's own setState.
+    Widget onFeed(WidgetBuilder builder) => ListenableBuilder(
+      listenable: feed,
+      builder: (context, _) => builder(context),
+    );
 
-        return ListView(
-          padding: const EdgeInsets.only(top: 12, bottom: 24),
+    return ListView(
+      padding: const EdgeInsets.only(top: 12, bottom: 24),
+      children: [
+        Row(
           children: [
-            Row(
+            Text('Feed', style: Bench.heading(20)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: onFeed((context) {
+                final since = feed.controller.connectedAt;
+                final live = _live;
+                return Text(
+                  live && since != null
+                      ? 'live ${Fmt.clock(DateTime.now().difference(since))}'
+                      : _statusText(feed.status),
+                  style: Bench.label(13, color: live ? Bench.up : Bench.faint),
+                  overflow: TextOverflow.ellipsis,
+                );
+              }),
+            ),
+            SizedBox(
+              width: 132,
+              child: onFeed(
+                (context) => Segmented<SahiEngineKind>(
+                  values: SahiEngineKind.values,
+                  selected: feed.engine,
+                  enabled: !widget.racing,
+                  colorOf: Bench.of,
+                  label: (e) => e == SahiEngineKind.dart ? 'Dart' : 'Rust',
+                  onSelect: feed.select,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        onFeed((context) {
+          final controller = feed.controller;
+          final scenario = SahiScenario.forLoad(
+            (controller.load ?? SahiLoad.normal).name,
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '${controller.uri ?? feed.server ?? 'no server'} · proto3 · '
+                '${feed.engine == SahiEngineKind.dart ? 'package:protobuf' : 'prost over FFI'}',
+                style: Bench.label(12.5),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Subscribed: depth ${scenario.depth.length} · '
+                'quote ${scenario.quote.length} · LTP ${scenario.ltp.length}',
+                style: Bench.label(12.5, color: Bench.faint),
+              ),
+            ],
+          );
+        }),
+        const SizedBox(height: 14),
+        onFeed((context) {
+          final s = feed.latest;
+          return _Counters(
+            cells: [
+              ('Ticks/s', s == null ? '–' : Fmt.count(s.ticksPerSecond)),
+              ('Payload/s', s == null ? '–' : Fmt.bytes(s.bytesPerSecond)),
+              ('Ticks', Fmt.count(feed.totalTicks)),
+              ('Errors', '${feed.decodeErrors}'),
+            ],
+            alert: feed.decodeErrors > 0 ? 3 : null,
+          );
+        }),
+        const SizedBox(height: 22),
+        SectionHeader(
+          'Stream',
+          trailing: _PauseButton(paused: _paused, onTap: _togglePause),
+        ),
+        _SearchField(controller: _search),
+        const SizedBox(height: 10),
+        ListenableBuilder(
+          listenable: feed.frames,
+          builder: (context, _) => _TypeChips(
+            types: _types,
+            selected: _type,
+            counts: feed.frames.typeCounts,
+            total: feed.frames.sampled,
+            onSelect: (t) => setState(() {
+              _type = t;
+              _selected = null;
+            }),
+          ),
+        ),
+        const SizedBox(height: 10),
+        ListenableBuilder(
+          listenable: _results,
+          builder: (context, _) {
+            final shown = _shown();
+            if (shown.isEmpty) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: onFeed(
+                  (context) => Text(
+                    _paused
+                        ? 'Sampling paused.'
+                        : _live
+                        ? 'Waiting for sampled frames.'
+                        : 'Frames appear once the feed is live.',
+                    style: Bench.label(13, color: Bench.faint),
+                  ),
+                ),
+              );
+            }
+            return _StreamTable(
+              rows: shown.take(_streamRows).toList(),
+              selected: _selectedIn(shown),
+              symbol: _symbol,
+              onSelect: (e) => setState(() => _selected = e),
+            );
+          },
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Up to $sahiInspectMaxFramesPerSecond frames a second are '
+          'sampled while this screen is open, then decoded again here '
+          'for display. The engine path is unchanged.',
+          style: Bench.label(12, color: Bench.faint),
+        ),
+        ListenableBuilder(
+          listenable: _results,
+          builder: (context, _) {
+            final selected = _selectedIn(_shown());
+            if (selected == null) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Feed', style: Bench.heading(20)),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    live && since != null
-                        ? 'live ${Fmt.clock(DateTime.now().difference(since))}'
-                        : _statusText(feed.status),
-                    style: Bench.label(
-                      13,
-                      color: live ? Bench.up : Bench.faint,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+                const SizedBox(height: 22),
+                SectionHeader(
+                  '#${selected.seq} ${selected.typeName}',
+                  trailing: Text(
+                    '${selected.bytes.length} B · ${_symbol(selected.instrumentId)}',
+                    style: Bench.label(12, color: Bench.faint),
                   ),
                 ),
                 SizedBox(
-                  width: 132,
-                  child: Segmented<SahiEngineKind>(
-                    values: SahiEngineKind.values,
-                    selected: feed.engine,
-                    enabled: !widget.racing,
-                    colorOf: Bench.of,
-                    label: (e) => e == SahiEngineKind.dart ? 'Dart' : 'Rust',
-                    onSelect: feed.select,
+                  width: 180,
+                  child: Segmented<_View>(
+                    values: _View.values,
+                    selected: _view,
+                    label: (v) => v == _View.decoded ? 'Decoded' : 'Hex',
+                    onSelect: (v) => setState(() => _view = v),
                   ),
                 ),
+                const SizedBox(height: 10),
+                if (_view == _View.decoded)
+                  _Fields(
+                    rows: _flatten(selected.decoded),
+                    limit: _fieldRows,
+                    tradeTime: selected.lastTradeTimeMillis,
+                  )
+                else
+                  _Hex(text: selected.hexDump),
               ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '${controller.uri ?? feed.server ?? 'no server'} · proto3 · '
-              '${feed.engine == SahiEngineKind.dart ? 'package:protobuf' : 'prost over FFI'}',
-              style: Bench.label(12.5),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Subscribed: depth ${scenario.depth.length} · '
-              'quote ${scenario.quote.length} · LTP ${scenario.ltp.length}',
-              style: Bench.label(12.5, color: Bench.faint),
-            ),
-            const SizedBox(height: 14),
-            _Counters(
-              cells: [
-                ('Ticks/s', s == null ? '–' : Fmt.count(s.ticksPerSecond)),
-                ('Payload/s', s == null ? '–' : Fmt.bytes(s.bytesPerSecond)),
-                ('Ticks', Fmt.count(feed.totalTicks)),
-                ('Errors', '${feed.decodeErrors}'),
-              ],
-              alert: feed.decodeErrors > 0 ? 3 : null,
-            ),
-            const SizedBox(height: 22),
-            SectionHeader(
-              'Stream',
-              trailing: _PauseButton(paused: _paused, onTap: _togglePause),
-            ),
-            _SearchField(controller: _search),
-            const SizedBox(height: 10),
-            _TypeChips(
-              types: _types,
-              selected: _type,
-              counts: feed.frames.typeCounts,
-              total: feed.frames.sampled,
-              onSelect: (t) => setState(() {
-                _type = t;
-                _selected = null;
-              }),
-            ),
-            const SizedBox(height: 10),
-            if (shown.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  _paused
-                      ? 'Sampling paused.'
-                      : live
-                      ? 'Waiting for sampled frames.'
-                      : 'Frames appear once the feed is live.',
-                  style: Bench.label(13, color: Bench.faint),
-                ),
-              )
-            else
-              _StreamTable(
-                rows: shown.take(_streamRows).toList(),
-                selected: selected,
-                symbol: _symbol,
-                onSelect: (e) => setState(() => _selected = e),
-              ),
-            const SizedBox(height: 6),
-            Text(
-              'Up to $sahiInspectMaxFramesPerSecond frames a second are '
-              'sampled while this screen is open, then decoded again here '
-              'for display. The engine path is unchanged.',
-              style: Bench.label(12, color: Bench.faint),
-            ),
-            if (selected != null) ...[
-              const SizedBox(height: 22),
-              SectionHeader(
-                '#${selected.seq} ${selected.typeName}',
-                trailing: Text(
-                  '${selected.bytes.length} B · ${_symbol(selected.instrumentId)}',
-                  style: Bench.label(12, color: Bench.faint),
-                ),
-              ),
-              SizedBox(
-                width: 180,
-                child: Segmented<_View>(
-                  values: _View.values,
-                  selected: _view,
-                  label: (v) => v == _View.decoded ? 'Decoded' : 'Hex',
-                  onSelect: (v) => setState(() => _view = v),
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (_view == _View.decoded)
-                _Fields(
-                  rows: _flatten(selected.decoded),
-                  limit: _fieldRows,
-                  tradeTime: selected.lastTradeTimeMillis,
-                )
-              else
-                _Hex(text: selected.hexDump),
-            ],
-          ],
-        );
-      },
+            );
+          },
+        ),
+      ],
     );
   }
 

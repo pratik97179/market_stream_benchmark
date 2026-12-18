@@ -30,6 +30,8 @@ Options:
                         the first it can reach (USB or Wi-Fi).
   --name <text>         Device name for the report (default: detected).
   --chip <text>         Chip for the report (default: detected if possible).
+  --pacing <mode>       Market screen updates: fixed (default) | adaptive
+                        | off. Fixed keeps fps comparable across engines.
   --notes <text>        Anything worth recording (battery, thermal, ...).
   --out <dir>           Results folder (default results).
 
@@ -38,6 +40,8 @@ raw.jsonl and environment.json.
 ''';
 
 const _loads = ['heavy', 'normal'];
+
+const _pacings = ['fixed', 'adaptive', 'off'];
 
 const _port = 8080;
 
@@ -56,6 +60,8 @@ Future<void> main(List<String> argv) async {
   }
   final load = args['load'] ?? 'heavy';
   if (!_loads.contains(load)) _fail('Unknown --load "$load".');
+  final pacing = args['pacing'] ?? 'fixed';
+  if (!_pacings.contains(pacing)) _fail('Unknown --pacing "$pacing".');
 
   final device = await _pickDevice(args['device']);
   final isAndroid = '${device['targetPlatform']}'.startsWith('android');
@@ -86,6 +92,7 @@ Future<void> main(List<String> argv) async {
     'host': await _hostOs(),
     'flutter': flutter,
     'gitCommit': await _gitCommit(),
+    'pacing': pacing,
     // Device ids and addresses identify someone's phone and network;
     // keep them out of results that may be published.
     'command': 'dart run tool/bench.dart ${_redact(argv).join(' ')}',
@@ -95,7 +102,9 @@ Future<void> main(List<String> argv) async {
   print('Device:     ${info['name']} (${info['os']})');
   print('Connection: $connection');
   print('Flutter:    ${flutter['version']}');
-  print('Suite:      $rounds rounds × 2 engines × ${duration}s, $load load');
+  print(
+    'Suite:      $rounds rounds × 2 engines × ${duration}s, $load load, pacing $pacing',
+  );
   print('');
 
   if (isAndroid) {
@@ -125,6 +134,7 @@ Future<void> main(List<String> argv) async {
   try {
     written = await _runSuite(
       load: load,
+      pacing: pacing,
       device: device,
       deviceSlug: _slug('${info['name']}'),
       host: host,
@@ -158,6 +168,7 @@ Future<void> main(List<String> argv) async {
 
 Future<Directory> _runSuite({
   required String load,
+  required String pacing,
   required Map<String, dynamic> device,
   required String deviceSlug,
   required String host,
@@ -220,6 +231,7 @@ Future<Directory> _runSuite({
     '--dart-define=BENCH_LOAD=$load',
     '--dart-define=BENCH_DURATION=$duration',
     '--dart-define=BENCH_ROUNDS=$rounds',
+    '--dart-define=PACING=$pacing',
   ]);
   app.stdout.transform(utf8.decoder).listen(log.write);
   app.stderr.transform(utf8.decoder).listen(log.write);
@@ -341,6 +353,24 @@ Future<Map<String, dynamic>> _deviceInfo(
       ..['manufacturer'] = manufacturer
       ..['model'] = model
       ..['chip'] = soc.isNotEmpty ? soc : platform;
+    // Flutter's display.refreshRate can report a rate the panel does not
+    // run at (120 Hz on a 60 Hz Redmi 9A), so read the active display mode.
+    final display = await Process.run('adb', [
+      '-s',
+      '${device['id']}',
+      'shell',
+      'dumpsys',
+      'display',
+    ]);
+    final screen = RegExp(
+      r'DisplayDeviceInfo\{.*?modeId (\d+).*?supportedModes \[(.*?)\]',
+    ).firstMatch('${display.stdout}');
+    if (screen != null) {
+      final mode = RegExp('id=${screen.group(1)},[^}]*?fps=([\\d.]+)')
+          .firstMatch(screen.group(2)!);
+      final fps = double.tryParse(mode?.group(1) ?? '');
+      if (fps != null) info['refreshRate'] = fps;
+    }
   } else if (isIos) {
     final file = File('${Directory.systemTemp.path}/bench_devices.json');
     await Process.run('xcrun', [
@@ -434,6 +464,7 @@ Map<String, String?> _parseArgs(List<String> argv) {
     'name',
     'chip',
     'notes',
+    'pacing',
     'out',
   };
   const aliases = {'d': 'device', 'h': 'help'};

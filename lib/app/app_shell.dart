@@ -15,6 +15,7 @@ import '../features/sahi/presentation/feed_screen.dart';
 import '../features/sahi/presentation/market_screen.dart';
 import '../features/sahi/presentation/race_screen.dart';
 import 'bench_theme.dart';
+import 'pacing.dart';
 import 'server_settings.dart';
 
 enum AppTab {
@@ -54,6 +55,14 @@ class _AppShellState extends State<AppShell> {
     defaultValue: 'heavy',
   );
 
+  /// Market screen update pacing: off, fixed or adaptive. Benchmark runs
+  /// default to fixed, so fps compares across engines and devices.
+  static final PacingMode _pacing = PacingMode.parse(
+    const String.fromEnvironment('PACING').isEmpty
+        ? (_benchSuite ? 'fixed' : 'adaptive')
+        : const String.fromEnvironment('PACING'),
+  );
+
   final SahiMarketController _controller = SahiMarketController();
   late final SahiLiveFeed _feed = SahiLiveFeed(_controller);
   late final SahiRace _race = SahiRace(_controller);
@@ -65,7 +74,9 @@ class _AppShellState extends State<AppShell> {
         ? _feed.engine
         : null,
   );
-  AppTab _tab = _benchSuite ? AppTab.benchmark : AppTab.engines;
+  // The suite shows the Market screen: frames per second is measured on
+  // the trading UI drawing the race's feed.
+  AppTab _tab = _benchSuite ? AppTab.market : AppTab.engines;
   AppSettings? _settings;
 
   // While hidden no frames run, so the UI stops pulling deltas and the
@@ -220,7 +231,13 @@ class _AppShellState extends State<AppShell> {
               ),
             ),
           ),
-          screen(AppTab.market, MarketScreen(feed: _feed, probe: _probe)),
+          screen(
+            AppTab.market,
+            Pacing(
+              mode: _pacing,
+              child: MarketScreen(feed: _feed, probe: _probe),
+            ),
+          ),
           screen(
             AppTab.feed,
             ListenableBuilder(

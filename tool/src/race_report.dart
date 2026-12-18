@@ -93,6 +93,7 @@ final _metrics = <_Metric>[
     'Worker isolate busy',
     (v) => '${v.toStringAsFixed(1)} %',
   ),
+  _Metric('framesPerSecond', 'Frames per second', (v) => v.toStringAsFixed(1)),
   _Metric('ticksPerSecond', 'Ticks per second', (v) => v.toStringAsFixed(0)),
   _Metric('stalenessP50Us', 'Delta age when applied, median', _ms),
   _Metric('stalenessP95Us', 'Delta age when applied, p95', _ms),
@@ -143,7 +144,20 @@ String renderRaceReport(RaceData data) {
   row('OS', device['os'] ?? suite['osVersion']);
   row('CPU cores', suite['cpus']);
   row('Build mode', suite['mode']);
+  // The device's own reading of its active mode, when the runner has one,
+  // beats the app's: Flutter can report a rate the panel does not run at.
+  final refreshRate = device['refreshRate'] ?? suite['refreshRate'];
+  row(
+    'Display',
+    refreshRate == null ? null : '${(refreshRate as num).round()} Hz',
+  );
   row('Load', suite['load']);
+  row('Market screen pacing', switch (env['pacing']) {
+    'fixed' => 'fixed: numbers 5 Hz, chart and book 30 Hz',
+    'adaptive' => 'adaptive: numbers 5 Hz, chart and book by frame cost',
+    'off' => 'off: every change',
+    _ => null,
+  });
   row(
     'Rounds',
     suite['rounds'] == null
@@ -218,6 +232,12 @@ String renderRaceReport(RaceData data) {
       'share of wall time.',
     )
     ..writeln(
+      '- **Frames per second:** frames the UI drew during the window. The '
+      'automatic suite shows the Market screen, so this is the trading UI '
+      'drawing the race\'s feed. With ticks arriving all the time the UI '
+      'wants every frame, so anything under the display rate is missed frames.',
+    )
+    ..writeln(
       '- **Decode per tick:** bytes to a decoded message. For Rust this also '
       'covers copying the frame into native memory and the FFI calls, which '
       'Dart does not need. Timer resolution is 1 µs, so medians of very fast '
@@ -280,7 +300,7 @@ String renderRaceConsole(RaceData data) {
   final out = StringBuffer()
     ..writeln('Medians of ${data.runs.length ~/ 2} rounds')
     ..writeln('${''.padRight(44)}${'Dart'.padLeft(12)}${'Rust'.padLeft(12)}');
-  for (final m in _metrics.take(6)) {
+  for (final m in _metrics.take(7)) {
     final d = data.median('dart', m.key);
     final r = data.median('rust', m.key);
     if (d == null || r == null) continue;

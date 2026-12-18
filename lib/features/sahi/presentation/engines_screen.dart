@@ -27,146 +27,168 @@ class EnginesScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([feed, probe]),
-      builder: (context, _) {
-        final s = racing ? null : feed.latest;
-        final run = probe.latest;
-        final history = feed.history;
-        final recent = history.sublist(math.max(0, history.length - _recent));
-        final probeRecent = probe.history.sublist(
-          math.max(0, probe.history.length - _recent),
-        );
-        String dash(String Function(SahiLiveSample s) f) =>
-            s == null ? '–' : f(s);
+    // Feed samples (400 ms) and app samples (1 s) each rebuild only the
+    // readings drawn from them; titles and layout stay put.
+    Widget onFeed(WidgetBuilder builder) => ListenableBuilder(
+      listenable: feed,
+      builder: (context, _) => builder(context),
+    );
+    SahiLiveSample? sample() => racing ? null : feed.latest;
+    String dash(String Function(SahiLiveSample s) f) {
+      final s = sample();
+      return s == null ? '–' : f(s);
+    }
 
-        return ListView(
-          padding: const EdgeInsets.only(top: 12, bottom: 24),
+    List<SahiLiveSample> recent() {
+      final history = feed.history;
+      return history.sublist(math.max(0, history.length - _recent));
+    }
+
+    List<RuntimeSample> probeRecent() =>
+        probe.history.sublist(math.max(0, probe.history.length - _recent));
+
+    return ListView(
+      padding: const EdgeInsets.only(top: 12, bottom: 24),
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Text('Engines', style: Bench.heading(20)),
-                const Spacer(),
-                SizedBox(
-                  width: 132,
-                  child: Segmented<SahiEngineKind>(
-                    values: SahiEngineKind.values,
-                    selected: feed.engine,
-                    enabled: !racing,
-                    colorOf: Bench.of,
-                    label: (e) => e == SahiEngineKind.dart ? 'Dart' : 'Rust',
-                    onSelect: feed.select,
-                  ),
-                ),
-              ],
-            ),
-            if (racing) ...[
-              const SizedBox(height: 8),
-              Text(
-                'The live feed is paused while the benchmark runs.',
-                style: Bench.label(13),
-              ),
-            ],
-            const SizedBox(height: 18),
-            const SectionHeader('Worker time per tick'),
-            _Quotes(feed: feed, racing: racing),
-            const SizedBox(height: 22),
-            SectionHeader(
-              'Last minute',
-              trailing: Text(
-                'one point per 400 ms',
-                style: Bench.label(12, color: Bench.faint),
-              ),
-            ),
+            Text('Engines', style: Bench.heading(20)),
+            const Spacer(),
             SizedBox(
-              height: 170,
-              child: CustomPaint(
-                painter: _LatencyPainter(history),
-                size: Size.infinite,
+              width: 132,
+              child: onFeed(
+                (context) => Segmented<SahiEngineKind>(
+                  values: SahiEngineKind.values,
+                  selected: feed.engine,
+                  enabled: !racing,
+                  colorOf: Bench.of,
+                  label: (e) => e == SahiEngineKind.dart ? 'Dart' : 'Rust',
+                  onSelect: feed.select,
+                ),
               ),
-            ),
-            const SizedBox(height: 22),
-            SectionHeader(
-              'Runtime',
-              trailing: Text(
-                'feed: 400 ms · app: 1 s',
-                style: Bench.label(12, color: Bench.faint),
-              ),
-            ),
-            _TileGrid(
-              tiles: [
-                _Tile(
-                  'Throughput',
-                  dash((s) => Fmt.count(s.ticksPerSecond)),
-                  'ticks/s',
-                  [for (final r in recent) r.ticksPerSecond],
-                ),
-                _Tile(
-                  'Bandwidth',
-                  dash((s) => Fmt.bytes(s.bytesPerSecond)),
-                  '/s',
-                  [for (final r in recent) r.bytesPerSecond],
-                ),
-                _Tile('Decode, median', dash((s) => '${s.decodeP50}'), 'µs', [
-                  for (final r in recent) r.decodeP50.toDouble(),
-                ]),
-                _Tile(
-                  'Delta age at UI, median',
-                  dash((s) => (s.ageP50Micros / 1000).toStringAsFixed(1)),
-                  'ms',
-                  [for (final r in recent) r.ageP50Micros.toDouble()],
-                ),
-                _Tile(
-                  'Process CPU',
-                  run?.cpuPercent?.toStringAsFixed(1) ?? '–',
-                  '% of a core',
-                  [for (final r in probeRecent) r.cpuPercent ?? 0],
-                ),
-                _Tile(
-                  'Memory',
-                  run == null ? '–' : (run.rssBytes / 1e6).toStringAsFixed(0),
-                  'MB resident',
-                  [for (final r in probeRecent) r.rssBytes.toDouble()],
-                ),
-              ],
-            ),
-            const SizedBox(height: 22),
-            SectionHeader(
-              'Worker activity',
-              trailing: Text(
-                'busy share, last 24 s',
-                style: Bench.label(12, color: Bench.faint),
-              ),
-            ),
-            SizedBox(
-              height: 22,
-              child: CustomPaint(
-                painter: _ActivityPainter(recent, _recent),
-                size: Size.infinite,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Text('−24 s', style: Bench.label(11.5, color: Bench.faint)),
-                const Spacer(),
-                Text('now', style: Bench.label(11.5, color: Bench.faint)),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ReadingRow(
-              'Worker isolate busy',
-              dash((s) => s.busyPercent.toStringAsFixed(2)),
-              unit: '%',
-            ),
-            ReadingRow(
-              'Decode errors',
-              '${feed.decodeErrors}',
-              color: feed.decodeErrors == 0 ? Bench.text : Bench.down,
             ),
           ],
-        );
-      },
+        ),
+        if (racing) ...[
+          const SizedBox(height: 8),
+          Text(
+            'The live feed is paused while the benchmark runs.',
+            style: Bench.label(13),
+          ),
+        ],
+        const SizedBox(height: 18),
+        const SectionHeader('Worker time per tick'),
+        onFeed((context) => _Quotes(feed: feed, racing: racing)),
+        const SizedBox(height: 22),
+        SectionHeader(
+          'Last minute',
+          trailing: Text(
+            'one point per 400 ms',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        SizedBox(
+          height: 170,
+          child: onFeed(
+            (context) => CustomPaint(
+              painter: _LatencyPainter(feed.history),
+              size: Size.infinite,
+            ),
+          ),
+        ),
+        const SizedBox(height: 22),
+        SectionHeader(
+          'Runtime',
+          trailing: Text(
+            'feed: 400 ms · app: 1 s',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        _TileGrid(
+          tiles: [
+            _Tile('Throughput', 'ticks/s', feed, () {
+              return (
+                dash((s) => Fmt.count(s.ticksPerSecond)),
+                [for (final r in recent()) r.ticksPerSecond],
+              );
+            }),
+            _Tile('Bandwidth', '/s', feed, () {
+              return (
+                dash((s) => Fmt.bytes(s.bytesPerSecond)),
+                [for (final r in recent()) r.bytesPerSecond],
+              );
+            }),
+            _Tile('Decode, median', 'µs', feed, () {
+              return (
+                dash((s) => '${s.decodeP50}'),
+                [for (final r in recent()) r.decodeP50.toDouble()],
+              );
+            }),
+            _Tile('Delta age at UI, median', 'ms', feed, () {
+              return (
+                dash((s) => (s.ageP50Micros / 1000).toStringAsFixed(1)),
+                [for (final r in recent()) r.ageP50Micros.toDouble()],
+              );
+            }),
+            _Tile('Process CPU', '% of a core', probe, () {
+              return (
+                probe.latest?.cpuPercent?.toStringAsFixed(1) ?? '–',
+                [for (final r in probeRecent()) r.cpuPercent ?? 0],
+              );
+            }),
+            _Tile('Memory', 'MB resident', probe, () {
+              final run = probe.latest;
+              return (
+                run == null ? '–' : (run.rssBytes / 1e6).toStringAsFixed(0),
+                [for (final r in probeRecent()) r.rssBytes.toDouble()],
+              );
+            }),
+          ],
+        ),
+        const SizedBox(height: 22),
+        SectionHeader(
+          'Worker activity',
+          trailing: Text(
+            'busy share, last 24 s',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        SizedBox(
+          height: 22,
+          child: onFeed(
+            (context) => CustomPaint(
+              painter: _ActivityPainter(recent(), _recent),
+              size: Size.infinite,
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Text('−24 s', style: Bench.label(11.5, color: Bench.faint)),
+            const Spacer(),
+            Text('now', style: Bench.label(11.5, color: Bench.faint)),
+          ],
+        ),
+        const SizedBox(height: 8),
+        onFeed(
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ReadingRow(
+                'Worker isolate busy',
+                dash((s) => s.busyPercent.toStringAsFixed(2)),
+                unit: '%',
+              ),
+              ReadingRow(
+                'Decode errors',
+                '${feed.decodeErrors}',
+                color: feed.decodeErrors == 0 ? Bench.text : Bench.down,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -298,13 +320,15 @@ class _Quotes extends StatelessWidget {
   }
 }
 
+/// A runtime tile: a fixed label, and a reading plus sparkline that are
+/// read again only when [source] notifies.
 class _Tile {
-  const _Tile(this.label, this.value, this.unit, this.spark);
+  const _Tile(this.label, this.unit, this.source, this.read);
 
   final String label;
-  final String value;
   final String unit;
-  final List<double> spark;
+  final Listenable source;
+  final (String value, List<double> spark) Function() read;
 }
 
 /// Tiles two across, split by hairlines, in one rounded block.
@@ -326,27 +350,38 @@ class _TileGrid extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         const SizedBox(height: 3),
-        Text.rich(
-          TextSpan(
-            text: t.value,
-            style: Bench.heading(17, weight: 600),
-            children: [
-              TextSpan(
-                text: ' ${t.unit}',
-                style: Bench.label(12, color: Bench.faint),
-              ),
-            ],
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 6),
-        SizedBox(
-          height: 24,
-          child: CustomPaint(
-            painter: _SparkPainter(t.spark),
-            size: Size.infinite,
-          ),
+        ListenableBuilder(
+          listenable: t.source,
+          builder: (context, _) {
+            final (value, spark) = t.read();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    text: value,
+                    style: Bench.heading(17, weight: 600),
+                    children: [
+                      TextSpan(
+                        text: ' ${t.unit}',
+                        style: Bench.label(12, color: Bench.faint),
+                      ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 24,
+                  child: CustomPaint(
+                    painter: _SparkPainter(spark),
+                    size: Size.infinite,
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ],
     ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../../app/server_address.dart';
 import 'sahi_engine.dart';
@@ -20,6 +21,7 @@ class SahiRaceRun {
     required this.workerBusyMicros,
     required this.applyMicros,
     required this.deltas,
+    required this.frames,
     required List<int> decodeSamples,
     required List<int> stalenessSamples,
     this.trace = const [],
@@ -38,6 +40,9 @@ class SahiRaceRun {
   final int workerBusyMicros;
   final int applyMicros;
   final int deltas;
+
+  /// Frames the UI drew during the window, whatever screen was shown.
+  final int frames;
 
   /// Sorted, µs.
   final List<int> decodeSamples;
@@ -72,6 +77,7 @@ class SahiRaceRun {
     'stalenessP50Us': _percentile(stalenessSamples, 50),
     'stalenessP95Us': _percentile(stalenessSamples, 95),
     'applyAvgUs': _round(deltas == 0 ? 0 : applyMicros / deltas, 1),
+    'framesPerSecond': _round(frames / seconds, 1),
   };
 
   static double _round(double v, int digits) =>
@@ -401,21 +407,38 @@ class SahiRace extends ChangeNotifier {
     await _unlessStopped(
       windowOpen.future.timeout(const Duration(seconds: 10)),
     );
+    // Count every frame drawn from here until the window closes. A
+    // post-frame callback re-adds itself and never asks for a frame, so
+    // the count is what the UI drew on its own.
+    var frames = 0;
+    var counting = true;
+    void countFrame(Duration _) {
+      if (!counting) return;
+      frames++;
+      SchedulerBinding.instance.addPostFrameCallback(countFrame);
+    }
+
+    SchedulerBinding.instance.addPostFrameCallback(countFrame);
     var nextTrace = traceStep;
     var traceTicks = 0, traceBusy = 0;
-    while (_clock.elapsed < _length) {
-      if (!controller.connected) throw StateError('Feed disconnected');
-      await _unlessStopped(
-        Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      if (_clock.elapsed >= nextTrace) {
-        nextTrace += traceStep;
-        final dt = ticks - traceTicks, db = busy - traceBusy;
-        traceTicks = ticks;
-        traceBusy = busy;
-        if (dt > 0) _liveTrace.add(db / dt);
-        notifyListeners();
+    try {
+      while (_clock.elapsed < _length) {
+        if (!controller.connected) throw StateError('Feed disconnected');
+        await _unlessStopped(
+          Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        if (_clock.elapsed >= nextTrace) {
+          nextTrace += traceStep;
+          final dt = ticks - traceTicks, db = busy - traceBusy;
+          traceTicks = ticks;
+          traceBusy = busy;
+          if (dt > 0) _liveTrace.add(db / dt);
+          notifyListeners();
+        }
       }
+    } finally {
+      // Also when the run is cancelled or fails, so the chain ends.
+      counting = false;
     }
     measuring = false;
     final elapsed = _clock.elapsedMicroseconds / 1e6;
@@ -434,6 +457,7 @@ class SahiRace extends ChangeNotifier {
       workerBusyMicros: busy,
       applyMicros: apply,
       deltas: deltas,
+      frames: frames,
       decodeSamples: decode,
       stalenessSamples: staleness,
       trace: List.of(_liveTrace),
