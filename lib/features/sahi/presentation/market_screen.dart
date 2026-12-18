@@ -85,7 +85,8 @@ class _MarketScreenState extends State<MarketScreen> {
   late final Listenable _tapeSignals = Listenable.merge([
     for (final info in _indices) _store.byId[info.id]!.priceSignal,
   ]);
-  // The feed notifies only on state changes (engine, status), not per tick.
+  // The feed notifies only on state changes (engine, status), not per tick;
+  // a benchmark's engine switch shows on the next tick or probe update.
   late final Listenable _quoteSignals = Listenable.merge([
     _chart.priceSignal,
     widget.probe,
@@ -245,6 +246,7 @@ class _MarketScreenState extends State<MarketScreen> {
     final s = _chart;
     final change = s.changePaise;
     final run = widget.probe.latest;
+    final engine = widget.feed.controller.engine ?? widget.feed.engine;
     String ms(int micros) => (micros / 1000).toStringAsFixed(1);
     // Stretch, so rows get the list's full width as before.
     return Column(
@@ -258,14 +260,12 @@ class _MarketScreenState extends State<MarketScreen> {
             const SizedBox(width: 6),
             Text('NFO', style: Bench.label(12, color: Bench.faint)),
             const SizedBox(width: 10),
-            // Which engine feeds this screen, in its colour.
+            // Which engine feeds this screen, in its colour. The controller's
+            // engine, not the feed's pick: a benchmark run switches engines
+            // on the controller without changing the feed's selection.
             Text(
-              '${widget.feed.engine.label} engine',
-              style: Bench.label(
-                12,
-                color: Bench.of(widget.feed.engine),
-                weight: 700,
-              ),
+              engine.label,
+              style: Bench.label(12, color: Bench.of(engine), weight: 700),
             ),
             const SizedBox(width: 8),
             Expanded(
