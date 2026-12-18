@@ -51,6 +51,12 @@ class SahiLiveFeed extends ChangeNotifier {
 
   static const Duration window = Duration(milliseconds: 400);
 
+  /// Subscription load of the live feed: normal (default) or heavy, set with
+  /// `--dart-define=FEED_LOAD=heavy`. Benchmark runs choose their own load.
+  static final SahiLoad load = SahiLoad.values.byName(
+    const String.fromEnvironment('FEED_LOAD', defaultValue: 'normal'),
+  );
+
   /// Samples kept: one minute of windows.
   static const int historyLength = 150;
 
@@ -170,6 +176,7 @@ class SahiLiveFeed extends ChangeNotifier {
       await controller.connect(
         server: server,
         engine: _engine,
+        load: load,
         onMetrics: _onMetrics,
         onErrors: (decode, stream) {
           _decodeErrors += decode;
