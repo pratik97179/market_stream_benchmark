@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show FrameTiming, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../../app/server_address.dart';
 import 'sahi_engine.dart';
+import 'sahi_feed_worker.dart' show SahiFrameSample;
 import 'sahi_market_controller.dart';
 
 /// One engine's measured run.
@@ -23,6 +26,7 @@ class SahiRaceRun {
     required List<int> decodeSamples,
     required List<int> stalenessSamples,
     this.trace = const [],
+    this.frames,
   }) : decodeSamples = (decodeSamples..sort()),
        stalenessSamples = (stalenessSamples..sort());
 
@@ -46,12 +50,18 @@ class SahiRaceRun {
   /// Worker µs per tick in each [SahiRace.traceStep] of the run.
   final List<double> trace;
 
+  /// UI frames rendered inside the run's window.
+  final SahiFrameStats? frames;
+
   /// Worker time per tick: ingest (copy in, decode, coalesce) plus taking
   /// and sending the deltas, the number the race shows.
   double get microsPerTick => ticks == 0 ? 0 : workerBusyMicros / ticks;
   double get ticksPerSecond => seconds == 0 ? 0 : ticks / seconds;
   double get bytesPerTick => ticks == 0 ? 0 : payloadBytes / ticks;
   int decodePercentile(int p) => _percentile(decodeSamples, p);
+
+  /// Mean of [decodeSamples], worked out once: the run never changes.
+  late final double decodeAverage = _average(decodeSamples);
   int stalenessPercentile(int p) => _percentile(stalenessSamples, p);
 
   Map<String, Object> toJson() => {
@@ -65,13 +75,14 @@ class SahiRaceRun {
     'streamErrors': streamErrors,
     'workerUsPerTick': _round(microsPerTick, 3),
     'workerBusyPercent': _round(workerBusyMicros / (seconds * 1e4), 2),
-    'decodeAvgUs': _round(_average(decodeSamples), 3),
+    'decodeAvgUs': _round(decodeAverage, 3),
     'decodeP50Us': _percentile(decodeSamples, 50),
     'decodeP95Us': _percentile(decodeSamples, 95),
     'decodeP99Us': _percentile(decodeSamples, 99),
     'stalenessP50Us': _percentile(stalenessSamples, 50),
     'stalenessP95Us': _percentile(stalenessSamples, 95),
     'applyAvgUs': _round(deltas == 0 ? 0 : applyMicros / deltas, 1),
+    ...?frames?.toJson(seconds),
   };
 
   static double _round(double v, int digits) =>
@@ -85,6 +96,50 @@ class SahiRaceRun {
     if (v.isEmpty) return 0;
     final rank = (p / 100 * v.length).ceil().clamp(1, v.length);
     return v[rank - 1];
+  }
+}
+
+/// UI frames rendered during one run, from the engine's [FrameTiming]s, as
+/// Post 1 measured them: fps is frames over the run's seconds, and a frame
+/// is slow when it misses the display's frame budget.
+class SahiFrameStats {
+  SahiFrameStats(this.budgetMicros);
+
+  final int budgetMicros;
+  final List<int> _build = [];
+  final List<int> _raster = [];
+  int _slow = 0;
+
+  int get count => _build.length;
+
+  void record(FrameTiming timing) {
+    final build = timing.buildDuration.inMicroseconds;
+    final raster = timing.rasterDuration.inMicroseconds;
+    final overhead = timing.vsyncOverhead.inMicroseconds;
+    _build.add(build);
+    _raster.add(raster);
+    // A frame misses its deadline when the UI thread starts late (busy) or
+    // builds slowly, or when rasterizing overruns.
+    if (overhead + build > budgetMicros || raster > budgetMicros) _slow++;
+  }
+
+  Map<String, Object> toJson(double seconds) {
+    final build = List.of(_build)..sort();
+    final raster = List.of(_raster)..sort();
+    return {
+      'frames': count,
+      'fps': SahiRaceRun._round(seconds == 0 ? 0 : count / seconds, 1),
+      'frameBudgetUs': budgetMicros,
+      'slowFrames': _slow,
+      'slowFramePercent': SahiRaceRun._round(
+        count == 0 ? 0 : _slow / count * 100,
+        2,
+      ),
+      'buildAvgUs': SahiRaceRun._round(SahiRaceRun._average(build), 1),
+      'buildP95Us': SahiRaceRun._percentile(build, 95),
+      'rasterAvgUs': SahiRaceRun._round(SahiRaceRun._average(raster), 1),
+      'rasterP95Us': SahiRaceRun._percentile(raster, 95),
+    };
   }
 }
 
@@ -132,6 +187,12 @@ class SahiRace extends ChangeNotifier {
   int _liveTicks = 0;
   int _liveBusy = 0;
   final List<double> _liveTrace = [];
+  final ValueNotifier<int> _progress = ValueNotifier(0);
+
+  /// Notifies once per [traceStep] while measuring: [liveTrace], [elapsed]
+  /// and [runRemaining] moved. Listeners of the race itself hear only state
+  /// changes (phase, engine, finished runs, start and end).
+  Listenable get live => _progress;
 
   SahiRacePhase get phase => _phase;
 
@@ -245,6 +306,7 @@ class SahiRace extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _progress.dispose();
     super.dispose();
   }
 
@@ -252,7 +314,8 @@ class SahiRace extends ChangeNotifier {
   /// Rounds alternate which engine goes first. With an even [rounds] each
   /// engine leads equally often, so warm-up and thermal drift hit both
   /// equally. [onRun] sees every finished run. [prepare] runs first, once
-  /// the race holds the feed (the live feed suspends there). Throws
+  /// the race holds the feed (the live feed suspends there). [onFrame],
+  /// when set, gets sampled raw frames as the Feed screen does. Throws
   /// [StateError] if a race is already running or still shutting down.
   Future<List<SahiRaceRun>> run({
     required ServerAddress server,
@@ -261,6 +324,7 @@ class SahiRace extends ChangeNotifier {
     SahiLoad load = SahiLoad.heavy,
     void Function(SahiRaceRun run)? onRun,
     Future<void> Function()? prepare,
+    void Function(SahiFrameSample sample)? onFrame,
   }) async {
     if (_busy) throw StateError('A race is already running');
     _busy = true;
@@ -290,6 +354,7 @@ class SahiRace extends ChangeNotifier {
           round: _slot ~/ 2 + 1,
           seconds: seconds,
           load: load,
+          onFrame: onFrame,
         );
         runs.add(result);
         _runs.add(result);
@@ -334,6 +399,7 @@ class SahiRace extends ChangeNotifier {
     required int round,
     required int seconds,
     required SahiLoad load,
+    void Function(SahiFrameSample sample)? onFrame,
   }) async {
     _current = engine;
     _liveTicks = 0;
@@ -356,87 +422,105 @@ class SahiRace extends ChangeNotifier {
     // ticks arrived before the window, so it only starts the clock.
     final windowOpen = Completer<void>();
 
-    controller.notifyUi = true;
-    await _unlessStopped(
-      controller.connect(
-        server: server,
-        engine: engine,
-        load: load,
-        onMetrics: (m) {
-          if (!firstDelta.isCompleted) firstDelta.complete();
-          if (!measuring) return;
-          if (!windowOpen.isCompleted) {
-            _clock.start();
-            windowOpen.complete();
-            return;
-          }
-          ticks += m.ticks;
-          bytes += m.payloadBytes;
-          busy += m.workerBusyMicros;
-          _liveTicks = ticks;
-          _liveBusy = busy;
-          apply += m.applyMicros;
-          deltas++;
-          decode.addAll(m.decodeSamples);
-          staleness.add(m.stalenessMicros);
-        },
-        onErrors: (decode, stream) {
-          if (!windowOpen.isCompleted) return;
-          errors += decode;
-          streamErrors += stream;
-        },
-      ),
-    );
-    await _unlessStopped(
-      firstDelta.future.timeout(const Duration(seconds: 10)),
-    );
-    // Let the subscription snapshot burst pass before measuring.
-    await _unlessStopped(
-      Future<void>.delayed(const Duration(milliseconds: 600)),
-    );
-
-    measuring = true;
-    _phase = SahiRacePhase.measuring;
-    notifyListeners();
-    await _unlessStopped(
-      windowOpen.future.timeout(const Duration(seconds: 10)),
-    );
-    var nextTrace = traceStep;
-    var traceTicks = 0, traceBusy = 0;
-    while (_clock.elapsed < _length) {
-      if (!controller.connected) throw StateError('Feed disconnected');
-      await _unlessStopped(
-        Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      if (_clock.elapsed >= nextTrace) {
-        nextTrace += traceStep;
-        final dt = ticks - traceTicks, db = busy - traceBusy;
-        traceTicks = ticks;
-        traceBusy = busy;
-        if (dt > 0) _liveTrace.add(db / dt);
-        notifyListeners();
-      }
+    final refreshRate =
+        PlatformDispatcher.instance.views.firstOrNull?.display.refreshRate ??
+        60;
+    final frames = SahiFrameStats((1e6 / refreshRate).round());
+    void onTimings(List<FrameTiming> timings) {
+      // Only frames rendered inside the measurement window count.
+      if (measuring && windowOpen.isCompleted) timings.forEach(frames.record);
     }
-    measuring = false;
-    final elapsed = _clock.elapsedMicroseconds / 1e6;
-    _clock.stop();
-    await controller.disconnect();
-    if (ticks == 0) throw StateError('No ticks received from ${engine.label}');
 
-    return SahiRaceRun(
-      engine: engine,
-      round: round,
-      seconds: elapsed,
-      ticks: ticks,
-      payloadBytes: bytes,
-      decodeErrors: errors,
-      streamErrors: streamErrors,
-      workerBusyMicros: busy,
-      applyMicros: apply,
-      deltas: deltas,
-      decodeSamples: decode,
-      stalenessSamples: staleness,
-      trace: List.of(_liveTrace),
-    );
+    SchedulerBinding.instance.addTimingsCallback(onTimings);
+    try {
+      await _unlessStopped(
+        controller.connect(
+          server: server,
+          engine: engine,
+          load: load,
+          inspect: onFrame != null,
+          onFrame: onFrame,
+          onMetrics: (m) {
+            if (!firstDelta.isCompleted) firstDelta.complete();
+            if (!measuring) return;
+            if (!windowOpen.isCompleted) {
+              _clock.start();
+              windowOpen.complete();
+              return;
+            }
+            ticks += m.ticks;
+            bytes += m.payloadBytes;
+            busy += m.workerBusyMicros;
+            _liveTicks = ticks;
+            _liveBusy = busy;
+            apply += m.applyMicros;
+            deltas++;
+            decode.addAll(m.decodeSamples);
+            staleness.add(m.stalenessMicros);
+          },
+          onErrors: (decode, stream) {
+            if (!windowOpen.isCompleted) return;
+            errors += decode;
+            streamErrors += stream;
+          },
+        ),
+      );
+      await _unlessStopped(
+        firstDelta.future.timeout(const Duration(seconds: 10)),
+      );
+      // Let the subscription snapshot burst pass before measuring.
+      await _unlessStopped(
+        Future<void>.delayed(const Duration(milliseconds: 600)),
+      );
+
+      measuring = true;
+      _phase = SahiRacePhase.measuring;
+      notifyListeners();
+      await _unlessStopped(
+        windowOpen.future.timeout(const Duration(seconds: 10)),
+      );
+      var nextTrace = traceStep;
+      var traceTicks = 0, traceBusy = 0;
+      while (_clock.elapsed < _length) {
+        if (!controller.connected) throw StateError('Feed disconnected');
+        await _unlessStopped(
+          Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        if (_clock.elapsed >= nextTrace) {
+          nextTrace += traceStep;
+          final dt = ticks - traceTicks, db = busy - traceBusy;
+          traceTicks = ticks;
+          traceBusy = busy;
+          if (dt > 0) _liveTrace.add(db / dt);
+          if (!_disposed) _progress.value++;
+        }
+      }
+      measuring = false;
+      final elapsed = _clock.elapsedMicroseconds / 1e6;
+      _clock.stop();
+      await controller.disconnect();
+      if (ticks == 0) {
+        throw StateError('No ticks received from ${engine.label}');
+      }
+
+      return SahiRaceRun(
+        engine: engine,
+        round: round,
+        seconds: elapsed,
+        ticks: ticks,
+        payloadBytes: bytes,
+        decodeErrors: errors,
+        streamErrors: streamErrors,
+        workerBusyMicros: busy,
+        applyMicros: apply,
+        deltas: deltas,
+        decodeSamples: decode,
+        stalenessSamples: staleness,
+        trace: List.of(_liveTrace),
+        frames: frames,
+      );
+    } finally {
+      SchedulerBinding.instance.removeTimingsCallback(onTimings);
+    }
   }
 }

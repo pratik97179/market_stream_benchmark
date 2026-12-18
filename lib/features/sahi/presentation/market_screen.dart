@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:math' as math;
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../../app/bench_theme.dart';
@@ -9,6 +11,7 @@ import '../data/runtime_probe.dart';
 import '../data/sahi_live_feed.dart';
 import '../domain/sahi_store.dart';
 import '../domain/sahi_universe.dart';
+import '../../../app/glyph_atlas.dart';
 
 /// Paise as rupees with Indian digit grouping: 12345678901 → 12,34,56,789.01.
 String formatRupees(int paise) {
@@ -58,7 +61,7 @@ class _Trade {
 
 /// A trading screen built from the feed: index tape, the chart
 /// instrument's candles and book, a watchlist and recent trades,
-/// refreshed five times a second while on screen.
+/// each part redrawn in the frames its data moves, while on screen.
 class MarketScreen extends StatefulWidget {
   const MarketScreen({super.key, required this.feed, required this.probe});
 
@@ -70,7 +73,6 @@ class MarketScreen extends StatefulWidget {
 }
 
 class _MarketScreenState extends State<MarketScreen> {
-  static const Duration _refresh = Duration(milliseconds: 200);
   static const int _watchRows = 10;
   static const int _tradeRows = 8;
 
@@ -78,8 +80,27 @@ class _MarketScreenState extends State<MarketScreen> {
   late final List<SahiInstrumentInfo> _indices = _store.universe.indices;
   late final List<SahiInstrumentInfo> _stocks = _store.universe.stocks;
 
-  Timer? _timer;
-  int _frame = 0;
+  // What each live part repaints on. The store notifies each signal at most
+  // once per frame, so a part rebuilds only in frames where its data moved.
+  late final Listenable _tapeSignals = Listenable.merge([
+    for (final info in _indices) _store.byId[info.id]!.priceSignal,
+  ]);
+  late final Listenable _quoteSignals = Listenable.merge([
+    _chart.priceSignal,
+    widget.probe,
+  ]);
+  late final Listenable _chartSignals = Listenable.merge([
+    _chart.candleSignal,
+    _chart.priceSignal,
+  ]);
+  late final Listenable _statsSignals = Listenable.merge([
+    _chart.priceSignal,
+    _chart.depthSignal,
+    _chart.candleSignal,
+  ]);
+
+  /// Bumped on every chart build, so the candle painter repaints.
+  int _chartBuilds = 0;
 
   /// Candle length in seconds.
   int _interval = 1;
@@ -91,32 +112,10 @@ class _MarketScreenState extends State<MarketScreen> {
   int? _lastTradeTime;
   int? _lastVolume;
 
-  /// Watchlist LTPs at the previous refresh, for flashing changed cells.
-  final Map<int, int> _previous = {};
-  final Map<int, int> _moved = {};
-
   SahiInstrumentState get _chart => _store.byId[_store.chartInstrumentId]!;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // Refresh only while on screen.
-    final visible = TickerMode.valuesOf(context).enabled;
-    if (visible && _timer == null) {
-      _timer = Timer.periodic(_refresh, (_) => _tick());
-    } else if (!visible) {
-      _timer?.cancel();
-      _timer = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  void _tick() {
+  /// Adds the chart instrument's latest trade, if it is new.
+  void _recordTrade() {
     final s = _chart;
     final time = s.lastTradeTime, price = s.ltp;
     if (time != null && price != null && time != _lastTradeTime) {
@@ -144,16 +143,6 @@ class _MarketScreenState extends State<MarketScreen> {
       _lastTradeTime = null;
       _lastVolume = null;
     }
-
-    _moved.clear();
-    for (final info in _stocks) {
-      final ltp = _store.byId[info.id]!.ltp;
-      if (ltp == null) continue;
-      final before = _previous[info.id];
-      if (before != null && before != ltp) _moved[info.id] = ltp - before;
-      _previous[info.id] = ltp;
-    }
-    setState(() => _frame++);
   }
 
   void _pick(double x, double width) {
@@ -196,20 +185,69 @@ class _MarketScreenState extends State<MarketScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final s = _chart;
-    final candles = _candles(s.candles);
-    final change = s.changePaise;
-    final index = candles.isEmpty
-        ? -1
-        : candles.length - 1 - (_cursor ?? 0).clamp(0, candles.length - 1);
-    final run = widget.probe.latest;
-    String ms(int micros) => (micros / 1000).toStringAsFixed(1);
+    // Built again only for the interval and the chart cursor. Each live
+    // part listens to its own store signals, only while on screen, and
+    // rebuilds on its own, so the static ones (headers, notes) are not
+    // rebuilt with them.
+    Widget live(Listenable signals, Widget Function() child) =>
+        LiveBuilder(listenable: signals, builder: (_) => child());
 
     return ListView(
       padding: const EdgeInsets.only(top: 10, bottom: 24),
       children: [
-        _Tape(store: _store, indices: _indices),
+        live(_tapeSignals, () => _Tape(store: _store, indices: _indices)),
         const SizedBox(height: 14),
+        live(_quoteSignals, _quote),
+        const SizedBox(height: 14),
+        live(_chartSignals, _chartBlock),
+        const SizedBox(height: 6),
+        Text(
+          'Drag across the chart to read a candle.',
+          style: Bench.label(12, color: Bench.faint),
+        ),
+        const SizedBox(height: 24),
+        live(_chart.depthSignal, () => _Book(state: _chart)),
+        const SizedBox(height: 24),
+        const SectionHeader('Contract'),
+        live(
+          _statsSignals,
+          () => _Stats(state: _chart, candles: _chart.candles.length),
+        ),
+        const SizedBox(height: 24),
+        SectionHeader(
+          'Watchlist',
+          trailing: Text(
+            'flash: changed in the last 200 ms',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        _Watchlist(store: _store, stocks: _stocks, rows: _watchRows),
+        const SizedBox(height: 24),
+        SectionHeader(
+          'Last trades',
+          trailing: Text(
+            'latest trade each frame, volume since the last',
+            style: Bench.label(12, color: Bench.faint),
+          ),
+        ),
+        live(_chart.priceSignal, () {
+          _recordTrade();
+          return _Trades(trades: _trades);
+        }),
+      ],
+    );
+  }
+
+  /// Symbol, frame timings, last price and change.
+  Widget _quote() {
+    final s = _chart;
+    final change = s.changePaise;
+    final run = widget.probe.latest;
+    String ms(int micros) => (micros / 1000).toStringAsFixed(1);
+    // Stretch, so rows get the list's full width as before.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
@@ -255,7 +293,20 @@ class _MarketScreenState extends State<MarketScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 14),
+      ],
+    );
+  }
+
+  /// Interval picker, the candle under the cursor and the chart.
+  Widget _chartBlock() {
+    final s = _chart;
+    final candles = _candles(s.candles);
+    final index = candles.isEmpty
+        ? -1
+        : candles.length - 1 - (_cursor ?? 0).clamp(0, candles.length - 1);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Row(
           children: [
             SizedBox(
@@ -299,46 +350,13 @@ class _MarketScreenState extends State<MarketScreen> {
                     interval: _interval,
                     ltp: s.ltp,
                     cursor: _cursor,
-                    frame: _frame,
+                    frame: _chartBuilds++,
                   ),
                 ),
               ),
             );
           },
         ),
-        const SizedBox(height: 6),
-        Text(
-          'Drag across the chart to read a candle.',
-          style: Bench.label(12, color: Bench.faint),
-        ),
-        const SizedBox(height: 24),
-        _Book(state: s),
-        const SizedBox(height: 24),
-        const SectionHeader('Contract'),
-        _Stats(state: s, candles: s.candles.length),
-        const SizedBox(height: 24),
-        SectionHeader(
-          'Watchlist',
-          trailing: Text(
-            'flash: changed since last refresh',
-            style: Bench.label(12, color: Bench.faint),
-          ),
-        ),
-        _Watchlist(
-          store: _store,
-          stocks: _stocks,
-          moved: _moved,
-          rows: _watchRows,
-        ),
-        const SizedBox(height: 24),
-        SectionHeader(
-          'Last trades',
-          trailing: Text(
-            'one per 200 ms refresh, volume since the last',
-            style: Bench.label(12, color: Bench.faint),
-          ),
-        ),
-        _Trades(trades: _trades),
       ],
     );
   }
@@ -351,8 +369,21 @@ class _Tape extends StatelessWidget {
   final SahiStore store;
   final List<SahiInstrumentInfo> indices;
 
+  static const double _spacing = 18;
+
   @override
   Widget build(BuildContext context) {
+    final values = GlyphAtlas.of(
+      Bench.label(12, color: Bench.text),
+      MediaQuery.devicePixelRatioOf(context),
+    );
+    final quotes = [
+      for (final info in indices) _TapeQuote(store.byId[info.id]!, values),
+    ];
+    var width = 0.0;
+    for (final q in quotes) {
+      width += q.width + _spacing;
+    }
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: Container(
@@ -362,36 +393,80 @@ class _Tape extends StatelessWidget {
         child: ListView(
           scrollDirection: Axis.horizontal,
           children: [
-            for (final info in indices) ...[
-              _quote(store.byId[info.id]!),
-              const SizedBox(width: 18),
-            ],
+            CustomPaint(
+              size: Size(width, 0),
+              painter: _TapePainter(quotes, values),
+            ),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _quote(SahiInstrumentState s) => Center(
-    child: Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(
-            text: '${s.info.symbol} ',
-            style: Bench.label(12, color: Bench.dim, weight: 600),
-          ),
-          TextSpan(
-            text: s.ltp == null ? '–' : formatRupees(s.ltp!),
-            style: Bench.label(12, color: Bench.text),
-          ),
-          TextSpan(
-            text: ' ${_percent(s.changePercent)}',
-            style: Bench.label(12, color: _tone(s.changePaise)),
-          ),
-        ],
+/// One index on the tape: symbol, then last price and change.
+class _TapeQuote {
+  _TapeQuote(SahiInstrumentState s, GlyphAtlas values)
+    : symbol = TextCache.of(
+        s.info.symbol,
+        Bench.label(12, color: Bench.dim, weight: 600),
       ),
-    ),
-  );
+      price = ' ${s.ltp == null ? '–' : formatRupees(s.ltp!)}',
+      change = ' ${_percent(s.changePercent)}',
+      tone = _tone(s.changePaise) {
+    width = symbol.width + values.measure(price) + values.measure(change);
+  }
+
+  final TextPainter symbol;
+  final String price;
+  final String change;
+  final Color tone;
+  late final double width;
+}
+
+/// Indices painted in one strip, numbers from a [GlyphAtlas].
+class _TapePainter extends CustomPainter {
+  _TapePainter(this.quotes, this.values);
+
+  final List<_TapeQuote> quotes;
+  final GlyphAtlas values;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final y = (size.height - values.height) / 2;
+    var x = 0.0;
+    for (final q in quotes) {
+      q.symbol.paint(canvas, Offset(x, (size.height - q.symbol.height) / 2));
+      x += q.symbol.width;
+      values.add(q.price, x, y, Bench.text);
+      x += values.measure(q.price);
+      values.add(q.change, x, y, q.tone);
+      x += values.measure(q.change) + _Tape._spacing;
+    }
+    values.draw(canvas);
+  }
+
+  @override
+  SemanticsBuilderCallback get semanticsBuilder => (size) {
+    final nodes = <CustomPainterSemantics>[];
+    var x = 0.0;
+    for (final q in quotes) {
+      nodes.add(
+        CustomPainterSemantics(
+          rect: Rect.fromLTWH(x, 0, q.width, size.height),
+          properties: SemanticsProperties(
+            label: '${q.symbol.plainText}${q.price}${q.change}',
+            textDirection: TextDirection.ltr,
+          ),
+        ),
+      );
+      x += q.width + _Tape._spacing;
+    }
+    return nodes;
+  };
+
+  @override
+  bool shouldRepaint(_TapePainter old) => true;
 }
 
 /// Open, high, low and close of one candle.
@@ -702,37 +777,17 @@ class _Book extends StatelessWidget {
               style: Bench.label(13, color: Bench.faint),
             ),
           ),
-        for (var i = 0; i < rows; i++)
+        if (rows > 0)
           SizedBox(
-            height: 26,
-            child: Row(
-              children: [
-                Expanded(
-                  child: i < bids.count
-                      ? _Side(
-                          price: bids.prices[i],
-                          qty: bids.quantities[i],
-                          orders: bids.orders[i],
-                          share: bids.quantities[i] / maxQty,
-                          color: Bench.up,
-                          bid: true,
-                        )
-                      : const SizedBox(),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: i < asks.count
-                      ? _Side(
-                          price: asks.prices[i],
-                          qty: asks.quantities[i],
-                          orders: asks.orders[i],
-                          share: asks.quantities[i] / maxQty,
-                          color: Bench.down,
-                          bid: false,
-                        )
-                      : const SizedBox(),
-                ),
-              ],
+            width: double.infinity,
+            height: rows * _BookPainter.rowHeight,
+            child: CustomPaint(
+              painter: _BookPainter(
+                state,
+                rows,
+                maxQty,
+                MediaQuery.devicePixelRatioOf(context),
+              ),
             ),
           ),
       ],
@@ -740,60 +795,249 @@ class _Book extends StatelessWidget {
   }
 }
 
-/// One side of a book row; bids read outward from the middle like asks.
-class _Side extends StatelessWidget {
-  const _Side({
-    required this.price,
-    required this.qty,
-    required this.orders,
-    required this.share,
-    required this.color,
-    required this.bid,
-  });
+/// Book rows painted in one pass: quantity bars, then every number from a
+/// [GlyphAtlas], so a refresh costs no widget rebuilds or text layout per
+/// level.
+class _BookPainter extends CustomPainter {
+  _BookPainter(this.state, this.rows, this.maxQty, this.dpr);
 
-  final int price;
-  final int qty;
-  final int orders;
-  final double share;
-  final Color color;
-  final bool bid;
+  final SahiInstrumentState state;
+  final int rows;
+  final int maxQty;
+  final double dpr;
+
+  static const double rowHeight = 26;
+  static const double _middle = 6;
+  static const double _ordersWidth = 30;
+  static const double _pricePad = 4;
+
+  static final Paint _bar = Paint();
 
   @override
-  Widget build(BuildContext context) {
-    final small = Bench.label(13, color: Bench.faint);
-    final cells = <Widget>[
-      SizedBox(
-        width: 30,
-        child: Text(
-          '$orders',
-          style: small,
-          textAlign: bid ? TextAlign.left : TextAlign.right,
-        ),
-      ),
-      Expanded(
-        child: Text(
-          Fmt.count(qty),
-          style: small.copyWith(color: Bench.text),
-          textAlign: bid ? TextAlign.left : TextAlign.right,
-        ),
-      ),
-      Text(formatRupees(price), style: Bench.label(13, color: color)),
-    ];
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        FractionallySizedBox(
-          alignment: bid ? Alignment.centerRight : Alignment.centerLeft,
-          widthFactor: share.clamp(0, 1),
-          child: ColoredBox(color: color.withValues(alpha: .13)),
-        ),
-        Padding(
-          padding: EdgeInsets.only(left: bid ? 0 : 4, right: bid ? 4 : 0),
-          child: Row(children: bid ? cells : cells.reversed.toList()),
-        ),
-      ],
-    );
+  void paint(Canvas canvas, Size size) {
+    final atlas = GlyphAtlas.of(Bench.label(13), dpr);
+    final side = (size.width - _middle) / 2;
+    final askLeft = side + _middle;
+    final bids = state.bids, asks = state.asks;
+    for (var i = 0; i < rows; i++) {
+      final top = i * rowHeight;
+      final y = top + (rowHeight - atlas.height) / 2;
+      // Bids read outward from the middle like asks: price nearest it.
+      if (i < bids.count) {
+        final share = (bids.quantities[i] / maxQty).clamp(0, 1);
+        _bar.color = Bench.up.withValues(alpha: .13);
+        canvas.drawRect(
+          Rect.fromLTWH(side - side * share, top, side * share, rowHeight),
+          _bar,
+        );
+        atlas
+          ..add('${bids.orders[i]}', 0, y, Bench.faint)
+          ..add(Fmt.count(bids.quantities[i]), _ordersWidth, y, Bench.text)
+          ..addRight(
+            formatRupees(bids.prices[i]),
+            side - _pricePad,
+            y,
+            Bench.up,
+          );
+      }
+      if (i < asks.count) {
+        final share = (asks.quantities[i] / maxQty).clamp(0, 1);
+        _bar.color = Bench.down.withValues(alpha: .13);
+        canvas.drawRect(
+          Rect.fromLTWH(askLeft, top, side * share, rowHeight),
+          _bar,
+        );
+        atlas
+          ..add(
+            formatRupees(asks.prices[i]),
+            askLeft + _pricePad,
+            y,
+            Bench.down,
+          )
+          ..addRight(
+            Fmt.count(asks.quantities[i]),
+            size.width - _ordersWidth,
+            y,
+            Bench.text,
+          )
+          ..addRight('${asks.orders[i]}', size.width, y, Bench.faint);
+      }
+    }
+    atlas.draw(canvas);
   }
+
+  @override
+  SemanticsBuilderCallback get semanticsBuilder => (size) {
+    final bids = state.bids, asks = state.asks;
+    String level(SahiBookSide s, int i) => i < s.count
+        ? '${s.orders[i]} ${Fmt.count(s.quantities[i])} '
+              '${formatRupees(s.prices[i])}'
+        : '';
+    return [
+      for (var i = 0; i < rows; i++)
+        CustomPainterSemantics(
+          rect: Rect.fromLTWH(0, i * rowHeight, size.width, rowHeight),
+          properties: SemanticsProperties(
+            label: 'Bid ${level(bids, i)}, ask ${level(asks, i)}',
+            textDirection: TextDirection.ltr,
+          ),
+        ),
+    ];
+  };
+
+  // The book is updated in place, so there is nothing to compare: this
+  // painter is only made on a refresh.
+  @override
+  bool shouldRepaint(_BookPainter old) => true;
+}
+
+/// Watchlist rows painted in one pass, as in Post 1: symbols laid out once
+/// and kept, numbers from a [GlyphAtlas].
+class _WatchlistPainter extends CustomPainter {
+  _WatchlistPainter(this.rows, this.moved, this.dpr);
+
+  final List<SahiInstrumentState> rows;
+  final Map<int, int> moved;
+  final double dpr;
+
+  static const double rowHeight = 32;
+  static const double _ltpWidth = 96;
+  static const double _changeWidth = 80;
+
+  static final Paint _rule = Paint()..color = Bench.rule;
+  static final Paint _flash = Paint();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final ltp = GlyphAtlas.of(Bench.label(13, color: Bench.text), dpr);
+    final change = GlyphAtlas.of(Bench.label(13, weight: 600), dpr);
+    final symbolStyle = Bench.label(13, color: Bench.text, weight: 600);
+    final ltpLeft = size.width - _ltpWidth - _changeWidth;
+    for (var i = 0; i < rows.length; i++) {
+      final s = rows[i];
+      final top = i * rowHeight;
+      // Below the 1 px rule, centred in the rest of the row.
+      double centre(double height) => top + 1 + (rowHeight - 1 - height) / 2;
+
+      canvas.drawRect(Rect.fromLTWH(0, top, size.width, 1), _rule);
+      final symbol = TextCache.of(
+        s.info.symbol,
+        symbolStyle,
+        maxWidth: math.max(0, ltpLeft),
+        ellipsis: true,
+      );
+      symbol.paint(canvas, Offset(0, centre(symbol.height)));
+      if (moved[s.info.id] case final d?) {
+        _flash.color = _tone(d).withValues(alpha: .14);
+        canvas.drawRect(
+          Rect.fromLTWH(ltpLeft, top + 1, _ltpWidth, rowHeight - 1),
+          _flash,
+        );
+      }
+      ltp.addRight(
+        formatRupees(s.ltp!),
+        size.width - _changeWidth - 4,
+        centre(ltp.height),
+        Bench.text,
+      );
+      change.addRight(
+        _percent(s.changePercent),
+        size.width,
+        centre(change.height),
+        _tone(s.changePaise),
+      );
+    }
+    ltp.draw(canvas);
+    change.draw(canvas);
+  }
+
+  @override
+  SemanticsBuilderCallback get semanticsBuilder =>
+      (size) => [
+        for (var i = 0; i < rows.length; i++)
+          CustomPainterSemantics(
+            rect: Rect.fromLTWH(0, i * rowHeight, size.width, rowHeight),
+            properties: SemanticsProperties(
+              label:
+                  '${rows[i].info.symbol} ${formatRupees(rows[i].ltp!)} '
+                  '${_percent(rows[i].changePercent)}',
+              textDirection: TextDirection.ltr,
+            ),
+          ),
+      ];
+
+  // Prices change in place; this painter is only made on a refresh.
+  @override
+  bool shouldRepaint(_WatchlistPainter old) => true;
+}
+
+/// Trade rows painted in one pass: numbers from a [GlyphAtlas], the tick
+/// words laid out once and kept.
+class _TradesPainter extends CustomPainter {
+  _TradesPainter(this.trades, this.dpr);
+
+  final List<_Trade> trades;
+  final double dpr;
+
+  static const double rowHeight = 28;
+  static const double _tickWidth = 48;
+  static const double _volumeWidth = 64;
+
+  static final Paint _rule = Paint()..color = Bench.rule;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final atlas = GlyphAtlas.of(Bench.label(13), dpr);
+    for (var i = 0; i < trades.length; i++) {
+      final t = trades[i];
+      final top = i * rowHeight;
+      final y = top + 1 + (rowHeight - 1 - atlas.height) / 2;
+      final color = _Trades._tickColor(t.up);
+
+      canvas.drawRect(Rect.fromLTWH(0, top, size.width, 1), _rule);
+      atlas
+        ..add(_clock(t.timeMillis * 1000), 0, y, Bench.dim)
+        ..addRight(
+          formatRupees(t.price),
+          size.width - _tickWidth - _volumeWidth,
+          y,
+          color,
+        )
+        ..addRight(
+          t.volume == null ? '–' : Fmt.count(t.volume!),
+          size.width - _tickWidth,
+          y,
+          Bench.text,
+        );
+      final tick = TextCache.of(
+        _Trades._tickWord(t.up),
+        Bench.label(13, color: color),
+      );
+      tick.paint(canvas, Offset(size.width - tick.width, y));
+    }
+    atlas.draw(canvas);
+  }
+
+  @override
+  SemanticsBuilderCallback get semanticsBuilder =>
+      (size) => [
+        for (var i = 0; i < trades.length; i++)
+          CustomPainterSemantics(
+            rect: Rect.fromLTWH(0, i * rowHeight, size.width, rowHeight),
+            properties: SemanticsProperties(
+              label:
+                  '${_clock(trades[i].timeMillis * 1000)} '
+                  '${formatRupees(trades[i].price)} '
+                  '${trades[i].volume == null ? '' : Fmt.count(trades[i].volume!)} '
+                  '${_Trades._tickWord(trades[i].up)}',
+              textDirection: TextDirection.ltr,
+            ),
+          ),
+      ];
+
+  // The trade list changes in place; this painter is only made on a refresh.
+  @override
+  bool shouldRepaint(_TradesPainter old) => true;
 }
 
 /// Contract data in small tiles, three across.
@@ -885,26 +1129,148 @@ class _Stats extends StatelessWidget {
 }
 
 /// Quoted stocks with LTP and change; a changed LTP flashes for a refresh.
-class _Watchlist extends StatelessWidget {
+/// The first [rows] stocks with a price, in universe order. A price that
+/// changed in the last [flashMicros] is highlighted.
+///
+/// Listens, only while on screen, to the shown stocks and to the untraded
+/// ones before the last of them: the only stocks that can enter the list.
+class _Watchlist extends StatefulWidget {
   const _Watchlist({
     required this.store,
     required this.stocks,
-    required this.moved,
     required this.rows,
   });
 
+  /// How long a changed price stays highlighted.
+  static const int flashMicros = 200000;
+
   final SahiStore store;
   final List<SahiInstrumentInfo> stocks;
-  final Map<int, int> moved;
   final int rows;
 
   @override
+  State<_Watchlist> createState() => _WatchlistState();
+}
+
+class _WatchlistState extends State<_Watchlist> {
+  bool _visible = false;
+
+  /// Shown rows, and every stock whose price can change them.
+  List<SahiInstrumentState> _shown = const [];
+  List<SahiInstrumentState> _watched = const [];
+
+  /// LTPs last seen, for flashing changed cells: [_moved] holds the last
+  /// change of each cell and [_movedAt] when it happened.
+  final Map<int, int> _previous = {};
+  final Map<int, int> _moved = {};
+  final Map<int, int> _movedAt = {};
+
+  /// Fires when the oldest flash ends, so it goes out even if its row
+  /// stops ticking.
+  Timer? _flashEnd;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible == _visible) return;
+    _visible = visible;
+    if (!visible) {
+      // A change seen on return happened while hidden, not just now.
+      _listen(const []);
+      _flashEnd?.cancel();
+      _flashEnd = null;
+      _previous.clear();
+      _moved.clear();
+      _movedAt.clear();
+    }
+    // Shown again: the build that follows catches up and listens.
+  }
+
+  @override
+  void dispose() {
+    _listen(const []);
+    _flashEnd?.cancel();
+    super.dispose();
+  }
+
+  void _changed() => setState(() {});
+
+  void _listen(List<SahiInstrumentState> watched) {
+    if (_sameStates(watched, _watched)) return;
+    for (final s in _watched) {
+      s.priceSignal.removeListener(_changed);
+    }
+    for (final s in watched) {
+      s.priceSignal.addListener(_changed);
+    }
+    _watched = watched;
+  }
+
+  static bool _sameStates(
+    List<SahiInstrumentState> a,
+    List<SahiInstrumentState> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  /// Picks the shown rows, notes their price changes and listens to what
+  /// can change them. Stocks past the last shown row are not visited.
+  void _refresh() {
+    final shown = <SahiInstrumentState>[];
+    final watched = <SahiInstrumentState>[];
+    for (final info in widget.stocks) {
+      final s = widget.store.byId[info.id]!;
+      watched.add(s);
+      if (s.ltp == null) continue;
+      shown.add(s);
+      if (shown.length == widget.rows) break;
+    }
+    final now = Timeline.now;
+    var flashEnds = 0;
+    for (final s in shown) {
+      final id = s.info.id, ltp = s.ltp!;
+      final before = _previous[id];
+      if (before != null && before != ltp) {
+        _moved[id] = ltp - before;
+        _movedAt[id] = now;
+      } else if (_movedAt[id] case final at?
+          when now - at >= _Watchlist.flashMicros) {
+        _moved.remove(id);
+        _movedAt.remove(id);
+      }
+      _previous[id] = ltp;
+      if (_movedAt[id] case final at?) {
+        final end = at + _Watchlist.flashMicros;
+        if (flashEnds == 0 || end < flashEnds) flashEnds = end;
+      }
+    }
+    if (!_sameStates(shown, _shown)) {
+      // Rows that left the list keep no flash or last price.
+      final ids = {for (final s in shown) s.info.id};
+      _previous.removeWhere((id, _) => !ids.contains(id));
+      _moved.removeWhere((id, _) => !ids.contains(id));
+      _movedAt.removeWhere((id, _) => !ids.contains(id));
+    }
+    _shown = shown;
+    _listen(watched);
+    if (flashEnds != 0 && _flashEnd == null) {
+      _flashEnd = Timer(Duration(microseconds: flashEnds - now), () {
+        _flashEnd = null;
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final live = [
-      for (final info in stocks)
-        if (store.byId[info.id]!.ltp != null) store.byId[info.id]!,
-    ].take(rows).toList();
+    if (_visible) _refresh();
     final head = Bench.label(11.5, color: Bench.faint);
+    final live = _shown;
     if (live.isEmpty) {
       return Text(
         'Waiting for ticks',
@@ -926,49 +1292,17 @@ class _Watchlist extends StatelessWidget {
             ),
           ],
         ),
-        for (final s in live)
-          Container(
-            height: 32,
-            decoration: const BoxDecoration(
-              border: Border(top: BorderSide(color: Bench.rule)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    s.info.symbol,
-                    style: Bench.label(13, color: Bench.text, weight: 600),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Container(
-                  width: 96,
-                  alignment: Alignment.centerRight,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  color: switch (moved[s.info.id]) {
-                    null => null,
-                    final d => _tone(d).withValues(alpha: .14),
-                  },
-                  child: Text(
-                    formatRupees(s.ltp!),
-                    style: Bench.label(13, color: Bench.text),
-                  ),
-                ),
-                SizedBox(
-                  width: 80,
-                  child: Text(
-                    _percent(s.changePercent),
-                    style: Bench.label(
-                      13,
-                      color: _tone(s.changePaise),
-                      weight: 600,
-                    ),
-                    textAlign: TextAlign.right,
-                  ),
-                ),
-              ],
+        SizedBox(
+          width: double.infinity,
+          height: live.length * _WatchlistPainter.rowHeight,
+          child: CustomPaint(
+            painter: _WatchlistPainter(
+              live,
+              _moved,
+              MediaQuery.devicePixelRatioOf(context),
             ),
           ),
+        ),
       ],
     );
   }
@@ -984,6 +1318,12 @@ class _Trades extends StatelessWidget {
     true => Bench.up,
     false => Bench.down,
     null => Bench.text,
+  };
+
+  static String _tickWord(bool? up) => switch (up) {
+    true => 'Up',
+    false => 'Down',
+    null => '–',
   };
 
   @override
@@ -1009,42 +1349,16 @@ class _Trades extends StatelessWidget {
             cell('Tick', head, 48),
           ],
         ),
-        for (final t in trades)
-          Container(
-            height: 28,
-            decoration: const BoxDecoration(
-              border: Border(top: BorderSide(color: Bench.rule)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _clock(t.timeMillis * 1000),
-                    style: Bench.label(13),
-                  ),
-                ),
-                cell(
-                  formatRupees(t.price),
-                  Bench.label(13, color: _tickColor(t.up)),
-                  96,
-                ),
-                cell(
-                  t.volume == null ? '–' : Fmt.count(t.volume!),
-                  Bench.label(13, color: Bench.text),
-                  64,
-                ),
-                cell(
-                  switch (t.up) {
-                    true => 'Up',
-                    false => 'Down',
-                    null => '–',
-                  },
-                  Bench.label(13, color: _tickColor(t.up)),
-                  48,
-                ),
-              ],
+        SizedBox(
+          width: double.infinity,
+          height: trades.length * _TradesPainter.rowHeight,
+          child: CustomPaint(
+            painter: _TradesPainter(
+              trades,
+              MediaQuery.devicePixelRatioOf(context),
             ),
           ),
+        ),
       ],
     );
   }

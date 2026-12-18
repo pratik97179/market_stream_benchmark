@@ -97,6 +97,14 @@ final _metrics = <_Metric>[
   _Metric('stalenessP50Us', 'Delta age when applied, median', _ms),
   _Metric('stalenessP95Us', 'Delta age when applied, p95', _ms),
   _Metric('applyAvgUs', 'UI apply per delta, average', _us),
+  _Metric('fps', 'UI frames per second', (v) => v.toStringAsFixed(1)),
+  _Metric(
+    'slowFramePercent',
+    'UI frames over budget',
+    (v) => '${v.toStringAsFixed(1)} %',
+  ),
+  _Metric('buildP95Us', 'UI frame build, p95', _us),
+  _Metric('rasterP95Us', 'UI frame raster, p95', _us),
 ];
 
 String renderRaceReport(RaceData data) {

@@ -49,9 +49,11 @@ class _RaceScreenState extends State<RaceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    // The page follows the race's state (phase, finished runs); only the
+    // timeline and the trace follow its live ticks.
+    return LiveBuilder(
       listenable: widget.race,
-      builder: (context, _) {
+      builder: (context) {
         final race = widget.race;
         final running = race.running;
         return ListView(
@@ -115,10 +117,13 @@ class _RaceScreenState extends State<RaceScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            _Timeline(
-              race: race,
-              plannedSeconds: _seconds,
-              plannedRounds: _rounds,
+            LiveBuilder(
+              listenable: race.live,
+              builder: (context) => _Timeline(
+                race: race,
+                plannedSeconds: _seconds,
+                plannedRounds: _rounds,
+              ),
             ),
             const SizedBox(height: 16),
             running
@@ -147,11 +152,14 @@ class _RaceScreenState extends State<RaceScreen> {
             const SizedBox(height: 12),
             SizedBox(
               height: 170,
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: _TracePainter(
-                  race,
-                  running || race.runs.isNotEmpty ? race.seconds : _seconds,
+              child: LiveBuilder(
+                listenable: race.live,
+                builder: (context) => CustomPaint(
+                  size: Size.infinite,
+                  painter: _TracePainter(
+                    race,
+                    running || race.runs.isNotEmpty ? race.seconds : _seconds,
+                  ),
                 ),
               ),
             ),
@@ -510,13 +518,9 @@ class _Results extends StatelessWidget {
   static String _one(double v) => v.toStringAsFixed(1);
   static String _two(double v) => v.toStringAsFixed(2);
 
-  static double _decodeAvg(SahiRaceRun r) => r.decodeSamples.isEmpty
-      ? 0
-      : r.decodeSamples.reduce((a, b) => a + b) / r.decodeSamples.length;
-
   static final List<_Measure> _measures = [
     ('Worker / tick, µs', (r) => r.microsPerTick, Fmt.micros, true),
-    ('Decode avg, µs', _decodeAvg, Fmt.micros, true),
+    ('Decode avg, µs', (r) => r.decodeAverage, Fmt.micros, true),
     ('Decode p50, µs', (r) => r.decodePercentile(50).toDouble(), _int, true),
     ('Decode p95, µs', (r) => r.decodePercentile(95).toDouble(), _int, true),
     ('Decode p99, µs', (r) => r.decodePercentile(99).toDouble(), _int, true),

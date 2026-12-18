@@ -4,6 +4,62 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'bench_theme.dart';
+import 'glyph_atlas.dart';
+
+/// Rebuilds from [builder] whenever [listenable] notifies, but only while
+/// on screen: a tab that is not shown ([TickerMode] off) is not subscribed
+/// and does no work. It rebuilds once when shown again, so it catches up.
+class LiveBuilder extends StatefulWidget {
+  const LiveBuilder({
+    super.key,
+    required this.listenable,
+    required this.builder,
+  });
+
+  final Listenable listenable;
+  final WidgetBuilder builder;
+
+  @override
+  State<LiveBuilder> createState() => _LiveBuilderState();
+}
+
+class _LiveBuilderState extends State<LiveBuilder> {
+  bool _listening = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A build follows, which shows anything missed while hidden.
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible == _listening) return;
+    _listening = visible;
+    if (visible) {
+      widget.listenable.addListener(_changed);
+    } else {
+      widget.listenable.removeListener(_changed);
+    }
+  }
+
+  @override
+  void didUpdateWidget(LiveBuilder old) {
+    super.didUpdateWidget(old);
+    if (_listening && old.listenable != widget.listenable) {
+      old.listenable.removeListener(_changed);
+      widget.listenable.addListener(_changed);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_listening) widget.listenable.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
 
 /// Section title with an optional note or control on the right.
 class SectionHeader extends StatelessWidget {
@@ -245,7 +301,8 @@ void paintGrid(Canvas canvas, Rect rect, {int columns = 10, int rows = 4}) {
   }
 }
 
-/// Draws [text] at [at], anchored by [align] (-1..1 on each axis).
+/// Draws [text] at [at], anchored by [align] (-1..1 on each axis). Laid
+/// out once per text and style, through [TextCache].
 void paintText(
   Canvas canvas,
   String text,
@@ -253,10 +310,7 @@ void paintText(
   TextStyle style, {
   Alignment align = Alignment.topLeft,
 }) {
-  final tp = TextPainter(
-    text: TextSpan(text: text, style: style),
-    textDirection: TextDirection.ltr,
-  )..layout();
+  final tp = TextCache.of(text, style);
   tp.paint(
     canvas,
     at - Offset((align.x + 1) / 2 * tp.width, (align.y + 1) / 2 * tp.height),

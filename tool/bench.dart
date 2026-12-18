@@ -22,6 +22,8 @@ Options:
   --duration <s>        Seconds per engine per round (default 20).
   --rounds <n>          Rounds; each runs both engines (default 4). Even,
                         so each engine goes first equally often.
+  --screen <tab>        benchmark (default) | market | feed: the tab on
+                        screen during the runs, whose frames give fps.
   --quick               Shorthand for --rounds 1 --duration 10 (a smoke
                         test, not a result to publish).
   --host <ip>           Address the phone uses to reach this machine.
@@ -55,6 +57,10 @@ Future<void> main(List<String> argv) async {
     _fail('--rounds must be even, so each engine goes first equally often.');
   }
   final load = args['load'] ?? 'heavy';
+  final screen = args['screen'] ?? 'benchmark';
+  if (!const {'benchmark', 'market', 'feed'}.contains(screen)) {
+    _fail('--screen must be benchmark, market or feed.');
+  }
   if (!_loads.contains(load)) _fail('Unknown --load "$load".');
 
   final device = await _pickDevice(args['device']);
@@ -95,7 +101,9 @@ Future<void> main(List<String> argv) async {
   print('Device:     ${info['name']} (${info['os']})');
   print('Connection: $connection');
   print('Flutter:    ${flutter['version']}');
-  print('Suite:      $rounds rounds × 2 engines × ${duration}s, $load load');
+  print(
+    'Suite:      $rounds rounds × 2 engines × ${duration}s, $load load, $screen screen',
+  );
   print('');
 
   if (isAndroid) {
@@ -125,6 +133,7 @@ Future<void> main(List<String> argv) async {
   try {
     written = await _runSuite(
       load: load,
+      screen: screen,
       device: device,
       deviceSlug: _slug('${info['name']}'),
       host: host,
@@ -158,6 +167,7 @@ Future<void> main(List<String> argv) async {
 
 Future<Directory> _runSuite({
   required String load,
+  required String screen,
   required Map<String, dynamic> device,
   required String deviceSlug,
   required String host,
@@ -200,7 +210,9 @@ Future<Directory> _runSuite({
         '  [${'$completedRuns'.padLeft(2)}/$totalRuns] '
         'round ${run['round']} ${(run['engine'] as String).padRight(5)} '
         '${(run['workerUsPerTick'] as num).toStringAsFixed(2)} µs/tick, '
-        '${(run['ticksPerSecond'] as num).toStringAsFixed(0)} ticks/s',
+        '${(run['ticksPerSecond'] as num).toStringAsFixed(0)} ticks/s, '
+        '${(run['fps'] as num?)?.toStringAsFixed(1) ?? '–'} fps, '
+        '${(run['slowFramePercent'] as num?)?.toStringAsFixed(1) ?? '–'}% slow',
       );
     } else if (line.startsWith('BENCH_ERROR ')) {
       appError = line.substring(12);
@@ -218,6 +230,7 @@ Future<Directory> _runSuite({
     '--dart-define=SERVER_HOST=$host',
     '--dart-define=BENCH_SUITE=true',
     '--dart-define=BENCH_LOAD=$load',
+    '--dart-define=BENCH_SCREEN=$screen',
     '--dart-define=BENCH_DURATION=$duration',
     '--dart-define=BENCH_ROUNDS=$rounds',
   ]);
@@ -428,6 +441,7 @@ Map<String, String?> _parseArgs(List<String> argv) {
   const options = {
     'device',
     'load',
+    'screen',
     'duration',
     'rounds',
     'host',

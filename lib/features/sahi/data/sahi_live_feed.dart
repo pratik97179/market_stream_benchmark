@@ -79,6 +79,13 @@ class SahiLiveFeed extends ChangeNotifier {
   /// Frames sampled for the Feed Inspector while [inspecting].
   final SahiFrameLog frames = SahiFrameLog();
 
+  final ValueNotifier<int> _windows = ValueNotifier(0);
+
+  /// Notifies once per [window]: [history], [latest] and the totals moved.
+  /// Listeners of the feed itself hear only state changes (status, engine,
+  /// server, inspecting).
+  Listenable get windows => _windows;
+
   SahiEngineKind get engine => _engine;
   SahiFeedStatus get status => _status;
   ServerAddress? get server => _server;
@@ -240,7 +247,7 @@ class SahiLiveFeed extends ChangeNotifier {
       if (_history.length > historyLength) _history.removeAt(0);
     }
     _resetWindow();
-    notifyListeners();
+    _windows.value++;
   }
 
   void _stopWindow() {
@@ -260,6 +267,7 @@ class SahiLiveFeed extends ChangeNotifier {
     _attempt++;
     _stopWindow();
     frames.dispose();
+    _windows.dispose();
     super.dispose();
   }
 }

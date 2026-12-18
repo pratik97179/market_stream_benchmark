@@ -15,6 +15,7 @@ import '../features/sahi/presentation/feed_screen.dart';
 import '../features/sahi/presentation/market_screen.dart';
 import '../features/sahi/presentation/race_screen.dart';
 import 'bench_theme.dart';
+import 'bench_widgets.dart';
 import 'server_settings.dart';
 
 enum AppTab {
@@ -54,6 +55,12 @@ class _AppShellState extends State<AppShell> {
     defaultValue: 'heavy',
   );
 
+  /// Tab on screen during the suite, so its frames are what fps measures.
+  static const String _benchScreen = String.fromEnvironment(
+    'BENCH_SCREEN',
+    defaultValue: 'benchmark',
+  );
+
   final SahiMarketController _controller = SahiMarketController();
   late final SahiLiveFeed _feed = SahiLiveFeed(_controller);
   late final SahiRace _race = SahiRace(_controller);
@@ -65,7 +72,9 @@ class _AppShellState extends State<AppShell> {
         ? _feed.engine
         : null,
   );
-  AppTab _tab = _benchSuite ? AppTab.benchmark : AppTab.engines;
+  AppTab _tab = _benchSuite
+      ? AppTab.values.byName(_benchScreen)
+      : AppTab.engines;
   AppSettings? _settings;
 
   // While hidden no frames run, so the UI stops pulling deltas and the
@@ -159,6 +168,7 @@ class _AppShellState extends State<AppShell> {
 
     report('BENCH_SUITE_START', {
       'load': load.name,
+      'screen': _benchScreen,
       'durationSeconds': _benchSeconds,
       'rounds': _benchRounds,
       'refreshRate': view?.display.refreshRate,
@@ -177,6 +187,8 @@ class _AppShellState extends State<AppShell> {
       rounds: _benchRounds,
       load: load,
       onRun: (run) => report('BENCH_RUN', run.toJson()),
+      // The Feed screen shows sampled frames; give it the race's.
+      onFrame: _tab == AppTab.feed ? _feed.frames.add : null,
     );
     if (_race.error != null) report('BENCH_ERROR', {'error': _race.error});
     report('BENCH_SUITE_DONE');
@@ -211,9 +223,9 @@ class _AppShellState extends State<AppShell> {
         children: [
           screen(
             AppTab.engines,
-            ListenableBuilder(
+            LiveBuilder(
               listenable: _race,
-              builder: (context, _) => EnginesScreen(
+              builder: (context) => EnginesScreen(
                 feed: _feed,
                 probe: _probe,
                 racing: _race.running,
@@ -223,9 +235,9 @@ class _AppShellState extends State<AppShell> {
           screen(AppTab.market, MarketScreen(feed: _feed, probe: _probe)),
           screen(
             AppTab.feed,
-            ListenableBuilder(
+            LiveBuilder(
               listenable: _race,
-              builder: (context, _) =>
+              builder: (context) =>
                   FeedScreen(feed: _feed, racing: _race.running),
             ),
           ),
@@ -271,26 +283,30 @@ class _Screen extends StatelessWidget {
       curve: Bench.ease,
       child: TickerMode(enabled: active, child: child),
       builder: (context, v, child) {
-        if (v == 0) return Offstage(child: child);
+        // One fixed chain of wrappers, each switched on or off rather than
+        // added or removed, so the screen's state survives every switch.
         final hidden = 1 - v;
-        Widget out = Opacity(
-          // Opacity settles a little before the movement does.
-          opacity: Curves.easeOut.transform(v),
-          child: Transform.translate(
-            offset: Offset(0, 16 * hidden),
-            child: Transform.scale(scale: 1 - .03 * hidden, child: child),
+        return Offstage(
+          offstage: v == 0,
+          child: IgnorePointer(
+            ignoring: !active,
+            child: ImageFiltered(
+              enabled: hidden > .01,
+              imageFilter: ImageFilter.blur(
+                sigmaX: 6 * hidden,
+                sigmaY: 6 * hidden,
+              ),
+              child: Opacity(
+                // Opacity settles a little before the movement does.
+                opacity: Curves.easeOut.transform(v),
+                child: Transform.translate(
+                  offset: Offset(0, 16 * hidden),
+                  child: Transform.scale(scale: 1 - .03 * hidden, child: child),
+                ),
+              ),
+            ),
           ),
         );
-        if (hidden > .01) {
-          out = ImageFiltered(
-            imageFilter: ImageFilter.blur(
-              sigmaX: 6 * hidden,
-              sigmaY: 6 * hidden,
-            ),
-            child: out,
-          );
-        }
-        return IgnorePointer(ignoring: !active, child: out);
       },
     );
   }
