@@ -69,7 +69,9 @@ class _AppShellState extends State<AppShell> {
   AppSettings? _settings;
 
   // While hidden no frames run, so the UI stops pulling deltas and the
-  // worker would keep piling up ticks for nobody: close the live feed.
+  // worker would keep piling up ticks for nobody: close whatever owns the
+  // feed. A race or benchmark is cancelled as interrupted and not resumed;
+  // the live feed reconnects when the app is shown again.
   late final AppLifecycleListener _lifecycle;
   bool _hidden = false;
 
@@ -83,16 +85,21 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _onHide() {
-    if (_benchSuite) return;
     _hidden = true;
-    // A race holds the feed suspended already; it stays so after the race.
-    if (!_race.running) _feed.suspend();
+    if (_race.running) {
+      // The race releases its worker; the live feed stays suspended until
+      // the app is shown and the race has finished shutting down.
+      _race.cancel(interrupted: true);
+    } else if (!_benchSuite) {
+      _feed.suspend();
+    }
   }
 
   void _onShow() {
     if (!_hidden) return;
     _hidden = false;
-    if (!_race.running) _feed.resume();
+    // A race still shutting down resumes the feed itself when it is done.
+    if (!_benchSuite && !_race.running) _feed.resume();
   }
 
   @override
@@ -120,13 +127,15 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _startRace(int seconds, int rounds, SahiLoad load) async {
+    // One race at a time, and none while the last one is shutting down.
+    if (_race.running) return;
     final server = AppSettingsScope.read(context).serverAddress;
-    await _feed.suspend();
     await _race.run(
       server: server,
       seconds: seconds,
       rounds: rounds,
       load: load,
+      prepare: _feed.suspend,
     );
     if (mounted && !_hidden) await _feed.resume();
   }

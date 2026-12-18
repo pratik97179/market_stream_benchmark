@@ -101,18 +101,6 @@ If `flutter run` stays on *Installing and launching* over Wi-Fi, the app is
 still running. Allow *Local Network* for the app in the iPhone's Settings, or
 use a USB cable.
 
-## Tests
-
-```bash
-dart analyze
-flutter test
-cd rust && cargo test
-```
-
-They check that both engines emit identical deltas and handle errors the same
-way, that the bundled Rust library matches the bindings, the feed generator,
-the store and the screens.
-
 ## Project layout
 
 ```
@@ -129,7 +117,6 @@ tool/
   bench.dart              one-command benchmark runner
   feed_server.dart        standalone feed server
   report.dart             regenerates the reports in results/
-test/                     unit and widget tests
 ```
 
 ## Changing the message schema

@@ -184,6 +184,7 @@ Future<Directory> _runSuite({
 
   final done = Completer<void>();
   var completedRuns = 0;
+  String? appError;
   final raw = rawFile.openWrite();
   results.target = (line) {
     raw.writeln(line);
@@ -202,7 +203,8 @@ Future<Directory> _runSuite({
         '${(run['ticksPerSecond'] as num).toStringAsFixed(0)} ticks/s',
       );
     } else if (line.startsWith('BENCH_ERROR ')) {
-      print('  App error: ${line.substring(12)}');
+      appError = line.substring(12);
+      print('  App error: $appError');
     } else if (line.startsWith('BENCH_SUITE_DONE') && !done.isCompleted) {
       done.complete();
     }
@@ -250,6 +252,11 @@ Future<Directory> _runSuite({
       'The app did not finish the suite ($outcome). Full log: '
       '${logFile.path}',
     );
+  }
+  if (appError != null) {
+    // A suite that failed or was interrupted (the app went to the
+    // background) is not a result: no report is written for it.
+    _fail('The suite did not complete: $appError. Raw lines: ${rawFile.path}');
   }
 
   File(

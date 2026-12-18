@@ -47,8 +47,9 @@ class SahiWorkerConfig {
   final String load;
   final int chartInstrumentId;
 
-  /// Receives: the worker's command [SendPort], then `'connected'` or an
-  /// error string, then one [Int64List] delta per pull, then `'closed'`.
+  /// Receives: the worker's command [SendPort], then `'connected'`, then
+  /// one [Int64List] delta per pull, and last a reason string (`'closed'`,
+  /// `'closed by server'` or `'error: …'`) once the worker has cleaned up.
   /// While inspecting, [SahiFrameSample]s arrive in between.
   final SendPort replyTo;
 
@@ -62,38 +63,76 @@ const int sahiInspectMaxFramesPerSecond = 20;
 /// Background isolate entry point: owns the WebSocket, decodes every
 /// Protobuf tick with the chosen engine, coalesces per instrument, and hands
 /// the UI one delta per pull.
+///
+/// Every way out (a 'close' command, the socket closing, a socket error)
+/// completes one stop signal, and one cleanup path runs after it: stop
+/// frames, free the engine, close the command port and the socket, then
+/// tell the UI why. The isolate exits once nothing is left open, and the
+/// UI waits for that exit.
 Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
-  final commands = ReceivePort();
-  final replyTo = config.replyTo..send(commands.sendPort);
-
-  final WebSocket socket;
-  try {
-    socket = await WebSocket.connect(config.uri)
-        .timeout(const Duration(seconds: 12));
-  } catch (error) {
-    replyTo.send('error: $error');
-    commands.close();
-    return;
+  final replyTo = config.replyTo;
+  final stop = Completer<String>();
+  void requestStop(String reason) {
+    if (!stop.isCompleted) stop.complete(reason);
   }
 
-  final engine = SahiFeedEngine(
-    config.engine,
-    chartInstrumentId: config.chartInstrumentId,
-  );
+  SahiFeedEngine? engine;
   var uiWaiting = false;
   var inspect = config.inspect;
   var lastSampleMicros = 0;
   const sampleGapMicros = 1000000 ~/ sahiInspectMaxFramesPerSecond;
 
   void sendDeltaIfWaiting() {
-    if (!uiWaiting || !engine.hasPending) return;
+    final e = engine;
+    if (e == null || stop.isCompleted || !uiWaiting || !e.hasPending) return;
     uiWaiting = false;
     final watch = Stopwatch()..start();
-    replyTo.send(engine.takeDelta());
+    replyTo.send(e.takeDelta());
     // Packing and sending the delta is worker time too. It is counted into
     // the next delta, so per-tick worker time covers it for both engines.
-    engine.addBusy(watch.elapsedMicroseconds);
+    e.addBusy(watch.elapsedMicroseconds);
   }
+
+  // Listen before connecting, so a 'close' sent during the connect is seen.
+  final commands = ReceivePort();
+  commands.listen((command) {
+    if (command == SahiWorkerCommand.pull) {
+      uiWaiting = true;
+      sendDeltaIfWaiting();
+    } else if (command == SahiWorkerCommand.inspectOn) {
+      inspect = true;
+    } else if (command == SahiWorkerCommand.inspectOff) {
+      inspect = false;
+    } else if (command == SahiWorkerCommand.close) {
+      requestStop('closed');
+    }
+  });
+  replyTo.send(commands.sendPort);
+
+  final connecting = WebSocket.connect(
+    config.uri,
+  ).timeout(const Duration(seconds: 12));
+  final WebSocket socket;
+  try {
+    await Future.any([connecting, stop.future]);
+  } catch (error) {
+    commands.close();
+    replyTo.send('error: $error');
+    return;
+  }
+  if (stop.isCompleted) {
+    // Closed while connecting: drop the socket if it still opens.
+    connecting.then((s) => s.close(), onError: (Object _) {}).ignore();
+    commands.close();
+    replyTo.send(await stop.future);
+    return;
+  }
+  socket = await connecting;
+
+  final e = engine = SahiFeedEngine(
+    config.engine,
+    chartInstrumentId: config.chartInstrumentId,
+  );
 
   final frames = socket.listen(
     (message) {
@@ -103,16 +142,16 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
       final frame = message is Uint8List
           ? message
           : Uint8List.fromList(message);
-      engine.ingest(frame, receiveMicros: receive);
-      engine.addBusy(watch.elapsedMicroseconds);
+      e.ingest(frame, receiveMicros: receive);
+      e.addBusy(watch.elapsedMicroseconds);
       if (inspect && receive - lastSampleMicros >= sampleGapMicros) {
         lastSampleMicros = receive;
         replyTo.send(SahiFrameSample(receiveMicros: receive, bytes: frame));
       }
       sendDeltaIfWaiting();
     },
-    onDone: () => replyTo.send('closed'),
-    onError: (Object error) => replyTo.send('error: $error'),
+    onDone: () => requestStop('closed by server'),
+    onError: (Object error) => requestStop('error: $error'),
     cancelOnError: true,
   );
 
@@ -131,26 +170,21 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
   }
   replyTo.send('connected');
 
-  await for (final command in commands) {
-    if (command == SahiWorkerCommand.pull) {
-      uiWaiting = true;
-      sendDeltaIfWaiting();
-    } else if (command == SahiWorkerCommand.inspectOn) {
-      inspect = true;
-    } else if (command == SahiWorkerCommand.inspectOff) {
-      inspect = false;
-    } else if (command == SahiWorkerCommand.close) {
-      break;
-    }
-  }
+  final reason = await stop.future;
   // Stop frames before freeing the engine: a frame delivered after dispose
   // would hand Rust a freed pointer. No event is delivered once cancel()
   // is called, so the engine is freed right away, before waiting on the
-  // socket: the UI kills this isolate 500 ms after 'close', and a kill
-  // during a slow close handshake must not leak the native engine.
+  // socket: the UI kills this isolate if it does not exit in time, and a
+  // kill during a slow close handshake must not leak the native engine.
   final cancelled = frames.cancel();
-  engine.dispose();
+  e.dispose();
+  engine = null;
   commands.close();
   await cancelled;
-  await socket.close();
+  try {
+    await socket.close().timeout(const Duration(seconds: 1));
+  } catch (_) {
+    // The socket is gone either way once the isolate exits.
+  }
+  replyTo.send(reason);
 }

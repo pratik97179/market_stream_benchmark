@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 
-import '../../../generated/sahi_marketdata.pb.dart';
 import '../data/sahi_delta.dart';
 import 'sahi_universe.dart';
 
@@ -49,17 +48,6 @@ class SahiBookSide {
       prices[i] = data[o];
       quantities[i] = data[o + 1];
       orders[i] = data[o + 2];
-    }
-    count = n;
-  }
-
-  void _set(List<DepthLevel> levels) {
-    final n = levels.length < maxLevels ? levels.length : maxLevels;
-    for (var i = 0; i < n; i++) {
-      final level = levels[i];
-      prices[i] = level.price.toInt();
-      quantities[i] = level.qty.toInt();
-      orders[i] = level.numOrders.toInt();
     }
     count = n;
   }
@@ -138,80 +126,6 @@ class SahiStore {
     if (signal._dirty) return;
     signal._dirty = true;
     _dirty.add(signal);
-  }
-
-  /// Folds one tick into the state. Returns false for non-tick messages.
-  /// Does not notify listeners; call [flush].
-  bool apply(ServerMessage message) {
-    switch (message.whichPayload()) {
-      case ServerMessage_Payload.ltpTick:
-        final tick = message.ltpTick;
-        final state = byId[tick.instrumentId.toInt()];
-        if (state == null) return true;
-        state.ltp = tick.lastTradePrice.toInt();
-        if (tick.hasLastTradeTime()) {
-          state.lastTradeTime = tick.lastTradeTime.toInt();
-        }
-        _endDepth(state);
-        _mark(state.priceSignal);
-        _recordCandle(state);
-        return true;
-
-      case ServerMessage_Payload.quoteTick:
-        final tick = message.quoteTick;
-        final state = byId[tick.instrumentId.toInt()];
-        if (state == null) return true;
-        state
-          ..ltp = tick.lastTradePrice.toInt()
-          ..volume = tick.volumeToday.toInt()
-          ..dprUpper = tick.dprUpper.toInt()
-          ..dprLower = tick.dprLower.toInt()
-          ..openInterest = tick.hasOpenInterest()
-              ? tick.openInterest.toInt()
-              : null
-          ..prevOpenInterest = tick.hasPrevOpenInterest()
-              ? tick.prevOpenInterest.toInt()
-              : null;
-        if (tick.hasLastTradeTime()) {
-          state.lastTradeTime = tick.lastTradeTime.toInt();
-        }
-        _endDepth(state);
-        _mark(state.priceSignal);
-        _recordCandle(state);
-        return true;
-
-      case ServerMessage_Payload.depthTick:
-        final tick = message.depthTick;
-        final state = byId[tick.instrumentId.toInt()];
-        if (state == null) return true;
-        state
-          ..ltp = tick.lastTradePrice.toInt()
-          ..volume = tick.volumeToday.toInt()
-          ..dprUpper = tick.dprUpper.toInt()
-          ..dprLower = tick.dprLower.toInt()
-          ..openInterest = tick.hasOpenInterest()
-              ? tick.openInterest.toInt()
-              : null
-          ..prevOpenInterest = tick.hasPrevOpenInterest()
-              ? tick.prevOpenInterest.toInt()
-              : null
-          ..totalBuyQty = tick.totalBuyQty.toInt()
-          ..totalSellQty = tick.totalSellQty.toInt();
-        if (tick.hasLastTradeTime()) {
-          state.lastTradeTime = tick.lastTradeTime.toInt();
-        }
-        state.bids._set(tick.bestBuys);
-        state.asks._set(tick.bestSells);
-        _mark(state.priceSignal);
-        _mark(state.depthSignal);
-        _recordCandle(state);
-        return true;
-
-      case ServerMessage_Payload.ack:
-      case ServerMessage_Payload.error:
-      case ServerMessage_Payload.notSet:
-        return false;
-    }
   }
 
   /// Applies a delta from the feed worker (see [SahiDelta]): only the
@@ -317,14 +231,6 @@ class SahiStore {
       ..totalBuyQty = 0
       ..totalSellQty = 0;
     _mark(state.depthSignal);
-  }
-
-  void _recordCandle(SahiInstrumentState state) {
-    if (state.info.id != chartInstrumentId) return;
-    final price = state.ltp;
-    final time = state.lastTradeTime;
-    if (price == null || time == null) return;
-    _recordCandleAt(state, price, time);
   }
 
   void _recordCandleAt(SahiInstrumentState state, int price, int time) {

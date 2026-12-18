@@ -88,7 +88,14 @@ class SahiRaceRun {
   }
 }
 
-enum SahiRacePhase { idle, warming, measuring, done, failed }
+/// [interrupted]: stopped because the app went to the background; the
+/// race is not valid and is not resumed.
+enum SahiRacePhase { idle, warming, measuring, done, failed, interrupted }
+
+/// Thrown inside a race when it is cancelled, to unwind from any wait.
+class _RaceStopped implements Exception {
+  const _RaceStopped();
+}
 
 /// Races the Dart and Rust engines on the same feed, one after the other,
 /// over [SahiMarketController]. Observable for the Race screen.
@@ -114,14 +121,23 @@ class SahiRace extends ChangeNotifier {
   final Stopwatch _total = Stopwatch();
   Duration _length = Duration.zero;
   bool _cancelled = false;
+  bool _interrupted = false;
+
+  /// True from the start of [run] until it has released its worker.
+  bool _busy = false;
+
+  /// Completed by [cancel]; every wait in a race listens to it.
+  Completer<void> _stop = Completer<void>();
   String? _error;
   int _liveTicks = 0;
   int _liveBusy = 0;
   final List<double> _liveTrace = [];
 
   SahiRacePhase get phase => _phase;
-  bool get running =>
-      _phase == SahiRacePhase.warming || _phase == SahiRacePhase.measuring;
+
+  /// Whether a race holds the feed: from [run]'s start until its worker
+  /// has exited, so no new race can start while one is still shutting down.
+  bool get running => _busy;
 
   /// The engine on the track now.
   SahiEngineKind? get current => _current;
@@ -197,7 +213,25 @@ class SahiRace extends ChangeNotifier {
     );
   }
 
-  void cancel() => _cancelled = true;
+  /// Stops the race at whatever it is doing (connecting, settling or
+  /// measuring) and releases its worker. With [interrupted], the race is
+  /// marked [SahiRacePhase.interrupted] and its results are not valid.
+  void cancel({bool interrupted = false}) {
+    if (!_busy || _cancelled) return;
+    _cancelled = true;
+    _interrupted = interrupted;
+    if (!_stop.isCompleted) _stop.complete();
+    notifyListeners();
+  }
+
+  /// [future], or [_RaceStopped] as soon as the race is cancelled.
+  Future<T> _unlessStopped<T>(Future<T> future) {
+    if (_cancelled) return Future.error(const _RaceStopped());
+    return Future.any([
+      future,
+      _stop.future.then<T>((_) => throw const _RaceStopped()),
+    ]);
+  }
 
   bool _disposed = false;
 
@@ -217,15 +251,22 @@ class SahiRace extends ChangeNotifier {
   /// Runs [rounds] rounds; each measures both engines for [seconds] seconds.
   /// Rounds alternate which engine goes first. With an even [rounds] each
   /// engine leads equally often, so warm-up and thermal drift hit both
-  /// equally. [onRun] sees every finished run.
+  /// equally. [onRun] sees every finished run. [prepare] runs first, once
+  /// the race holds the feed (the live feed suspends there). Throws
+  /// [StateError] if a race is already running or still shutting down.
   Future<List<SahiRaceRun>> run({
     required ServerAddress server,
     required int seconds,
     int rounds = 1,
     SahiLoad load = SahiLoad.heavy,
     void Function(SahiRaceRun run)? onRun,
+    Future<void> Function()? prepare,
   }) async {
+    if (_busy) throw StateError('A race is already running');
+    _busy = true;
     _cancelled = false;
+    _interrupted = false;
+    _stop = Completer<void>();
     _error = null;
     _runs.clear();
     _seconds = seconds;
@@ -239,7 +280,9 @@ class SahiRace extends ChangeNotifier {
       ..reset()
       ..start();
     final runs = <SahiRaceRun>[];
+    notifyListeners();
     try {
+      await prepare?.call();
       for (_slot = 0; _slot < _schedule.length && !_cancelled; _slot++) {
         final result = await _measure(
           server: server,
@@ -248,16 +291,27 @@ class SahiRace extends ChangeNotifier {
           seconds: seconds,
           load: load,
         );
-        if (result == null) break;
         runs.add(result);
         _runs.add(result);
         onRun?.call(result);
         notifyListeners();
       }
-      _phase = _cancelled ? SahiRacePhase.idle : SahiRacePhase.done;
+      if (_cancelled) throw const _RaceStopped();
+      _phase = SahiRacePhase.done;
+    } on _RaceStopped {
+      _phase = _interrupted ? SahiRacePhase.interrupted : SahiRacePhase.idle;
+      if (_interrupted) {
+        _error =
+            'Interrupted: the app went to the background. '
+            'These results are not valid.';
+      }
     } catch (error) {
-      _error = '$error';
-      _phase = SahiRacePhase.failed;
+      if (_cancelled) {
+        _phase = _interrupted ? SahiRacePhase.interrupted : SahiRacePhase.idle;
+      } else {
+        _error = '$error';
+        _phase = SahiRacePhase.failed;
+      }
     } finally {
       _current = null;
       _slot = -1;
@@ -265,13 +319,16 @@ class SahiRace extends ChangeNotifier {
       _clock
         ..stop()
         ..reset();
+      // Release the race's worker before another race or the live feed
+      // can take the controller.
       await controller.disconnect();
+      _busy = false;
       notifyListeners();
     }
     return runs;
   }
 
-  Future<SahiRaceRun?> _measure({
+  Future<SahiRaceRun> _measure({
     required ServerAddress server,
     required SahiEngineKind engine,
     required int round,
@@ -300,47 +357,57 @@ class SahiRace extends ChangeNotifier {
     final windowOpen = Completer<void>();
 
     controller.notifyUi = true;
-    await controller.connect(
-      server: server,
-      engine: engine,
-      load: load,
-      onMetrics: (m) {
-        if (!firstDelta.isCompleted) firstDelta.complete();
-        if (!measuring) return;
-        if (!windowOpen.isCompleted) {
-          _clock.start();
-          windowOpen.complete();
-          return;
-        }
-        ticks += m.ticks;
-        bytes += m.payloadBytes;
-        busy += m.workerBusyMicros;
-        _liveTicks = ticks;
-        _liveBusy = busy;
-        apply += m.applyMicros;
-        deltas++;
-        decode.addAll(m.decodeSamples);
-        staleness.add(m.stalenessMicros);
-      },
-      onErrors: (decode, stream) {
-        if (!windowOpen.isCompleted) return;
-        errors += decode;
-        streamErrors += stream;
-      },
+    await _unlessStopped(
+      controller.connect(
+        server: server,
+        engine: engine,
+        load: load,
+        onMetrics: (m) {
+          if (!firstDelta.isCompleted) firstDelta.complete();
+          if (!measuring) return;
+          if (!windowOpen.isCompleted) {
+            _clock.start();
+            windowOpen.complete();
+            return;
+          }
+          ticks += m.ticks;
+          bytes += m.payloadBytes;
+          busy += m.workerBusyMicros;
+          _liveTicks = ticks;
+          _liveBusy = busy;
+          apply += m.applyMicros;
+          deltas++;
+          decode.addAll(m.decodeSamples);
+          staleness.add(m.stalenessMicros);
+        },
+        onErrors: (decode, stream) {
+          if (!windowOpen.isCompleted) return;
+          errors += decode;
+          streamErrors += stream;
+        },
+      ),
     );
-    await firstDelta.future.timeout(const Duration(seconds: 10));
+    await _unlessStopped(
+      firstDelta.future.timeout(const Duration(seconds: 10)),
+    );
     // Let the subscription snapshot burst pass before measuring.
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await _unlessStopped(
+      Future<void>.delayed(const Duration(milliseconds: 600)),
+    );
 
     measuring = true;
     _phase = SahiRacePhase.measuring;
     notifyListeners();
-    await windowOpen.future.timeout(const Duration(seconds: 10));
+    await _unlessStopped(
+      windowOpen.future.timeout(const Duration(seconds: 10)),
+    );
     var nextTrace = traceStep;
     var traceTicks = 0, traceBusy = 0;
-    while (_clock.elapsed < _length && !_cancelled) {
+    while (_clock.elapsed < _length) {
       if (!controller.connected) throw StateError('Feed disconnected');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _unlessStopped(
+        Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
       if (_clock.elapsed >= nextTrace) {
         nextTrace += traceStep;
         final dt = ticks - traceTicks, db = busy - traceBusy;
@@ -354,7 +421,6 @@ class SahiRace extends ChangeNotifier {
     final elapsed = _clock.elapsedMicroseconds / 1e6;
     _clock.stop();
     await controller.disconnect();
-    if (_cancelled) return null;
     if (ticks == 0) throw StateError('No ticks received from ${engine.label}');
 
     return SahiRaceRun(

@@ -48,9 +48,12 @@ class SahiMarketController {
 
   final SahiStore store;
 
-  Isolate? _worker;
-  ReceivePort? _workerReplies;
-  SendPort? _workerCommands;
+  /// The worker that owns the feed now; null while disconnected.
+  _WorkerSession? _session;
+
+  /// Workers being stopped. A new connection starts only after all of them
+  /// have exited.
+  final Set<Future<void>> _stopping = {};
   Timer? _pullTimer;
 
   /// Bumped by every [connect] and [disconnect], so a connect that was
@@ -94,7 +97,11 @@ class SahiMarketController {
     void Function(SahiFrameSample sample)? onFrame,
     bool inspect = false,
   }) async {
-    await disconnect();
+    // Start only once no worker is left: a concurrent connect may have
+    // started one while this one waited.
+    do {
+      await disconnect();
+    } while (_session != null || _stopping.isNotEmpty);
     final generation = ++_generation;
     store.reset();
     this.engine = engine;
@@ -110,70 +117,44 @@ class SahiMarketController {
     this.uri = uri;
     print('[SahiWorker] ${engine.label} engine, connecting to $uri');
 
-    final replies = ReceivePort();
-    _workerReplies = replies;
-    final connected = Completer<void>();
+    final session = _WorkerSession(ReceivePort());
+    _session = session;
+    session.replies.listen((message) => _onWorkerMessage(session, message));
 
-    replies.listen((message) {
-      if (_disposed || !identical(_workerReplies, replies)) return;
-      if (message is Int64List) {
-        _onDelta(message);
-      } else if (message is SahiFrameSample) {
-        _onFrame?.call(message);
-      } else if (message is SendPort) {
-        _workerCommands = message;
-      } else if (message == 'connected') {
-        _setConnected(true);
-        if (!connected.isCompleted) connected.complete();
-        _pull();
-      } else if (message is String || message is List || message == null) {
-        // A String is the worker's own error or 'closed'. A List is an
-        // uncaught error ([error, stack]) and null is the isolate exiting,
-        // both sent by the runtime through onError and onExit.
-        final reason = message is List
-            ? 'worker error: ${message.first}'
-            : message ?? 'worker exited';
-        print('[SahiWorker] $reason');
-        _setConnected(false);
-        if (!connected.isCompleted) {
-          connected.completeError(StateError('$reason'));
-        }
-      }
-    });
-
-    final worker = await Isolate.spawn(
+    final spawning = Isolate.spawn(
       sahiFeedWorkerMain,
       SahiWorkerConfig(
         uri: uri.toString(),
         engine: engine,
         load: load.name,
         chartInstrumentId: store.chartInstrumentId,
-        replyTo: replies.sendPort,
+        replyTo: session.replies.sendPort,
         inspect: inspect,
       ),
-      onError: replies.sendPort,
-      onExit: replies.sendPort,
+      onError: session.replies.sendPort,
+      onExit: session.replies.sendPort,
       debugName: 'sahi-feed-worker',
     );
-    if (generation != _generation) {
-      // A newer connect or a disconnect ran while this worker was spawning:
-      // nothing else holds it, so stop it here.
-      replies.close();
-      worker.kill();
-      throw StateError('Connection superseded');
+    session.spawning = spawning.then<Isolate?>(
+      (isolate) => isolate,
+      onError: (Object _) => null,
+    );
+    try {
+      await spawning;
+    } catch (error) {
+      await _stop(session, 'spawn failed: $error');
+      rethrow;
     }
-    _worker = worker;
+    // A newer connect or a disconnect ran while this worker was spawning;
+    // that call stops it.
+    if (generation != _generation) throw StateError('Connection superseded');
 
     try {
-      await connected.future.timeout(const Duration(seconds: 15));
-    } catch (_) {
-      // Tear down only if this connection is still the current one; an
-      // overtaken connect must not close the connection that replaced it.
-      if (generation == _generation) {
-        await disconnect();
-      } else {
-        replies.close();
-      }
+      await session.connected.future.timeout(const Duration(seconds: 15));
+    } catch (error) {
+      // Stop this worker only. An overtaken connect must not close the
+      // connection that replaced it.
+      await _stop(session, '$error');
       rethrow;
     }
     print(
@@ -181,25 +162,100 @@ class SahiMarketController {
     );
   }
 
+  /// Handles one message from [session]'s worker or from the runtime.
+  void _onWorkerMessage(_WorkerSession session, Object? message) {
+    if (message == null) {
+      // onExit: the isolate is gone. Unless it was asked to stop, it died
+      // on its own; clear it so no stale state stays behind.
+      if (!session.exited.isCompleted) session.exited.complete();
+      if (session.stopped == null) _stop(session, 'worker exited');
+      return;
+    }
+    if (message is SendPort) {
+      session.commands = message;
+      if (session.closeRequested) message.send(SahiWorkerCommand.close);
+      return;
+    }
+    final current = identical(_session, session) && !_disposed;
+    if (message is Int64List) {
+      if (current) _onDelta(session, message);
+    } else if (message is SahiFrameSample) {
+      if (current) _onFrame?.call(message);
+    } else if (message == 'connected') {
+      if (!current) return;
+      _setConnected(true);
+      if (!session.connected.isCompleted) session.connected.complete();
+      _pull(session);
+    } else if (message is String || message is List) {
+      // A String is the worker's last message: why it stopped, sent after
+      // it cleaned up. A List is an uncaught error ([error, stack]) sent by
+      // the runtime through onError.
+      final reason = message is List
+          ? 'worker error: ${message.first}'
+          : '$message';
+      if (current) print('[SahiWorker] $reason');
+      _stop(session, reason);
+    }
+  }
+
+  /// Stops [session]'s worker and waits until its isolate has exited:
+  /// asks it to close (it frees its engine, socket and ports), and kills it
+  /// if it has not exited within a few seconds. Safe to call more than
+  /// once; every call returns the same future.
+  Future<void> _stop(_WorkerSession session, String reason) {
+    final stopped = session.stopped ??= () async {
+      if (identical(_session, session)) {
+        _session = null;
+        _pullTimer?.cancel();
+        _pullTimer = null;
+        _setConnected(false);
+      }
+      if (!session.connected.isCompleted) {
+        session.connected.completeError(StateError(reason));
+      }
+      final isolate = await session.spawning;
+      if (isolate != null) {
+        session.closeRequested = true;
+        session.commands?.send(SahiWorkerCommand.close);
+        try {
+          await session.exited.future.timeout(const Duration(seconds: 3));
+        } on TimeoutException {
+          print('[SahiWorker] not exiting, killing it');
+          isolate.kill(priority: Isolate.immediate);
+          try {
+            await session.exited.future.timeout(const Duration(seconds: 1));
+          } on TimeoutException {
+            // Killed all the same; its exit message is no longer needed.
+          }
+        }
+      }
+      session.replies.close();
+    }();
+    _stopping.add(stopped);
+    stopped.whenComplete(() => _stopping.remove(stopped));
+    return stopped;
+  }
+
   /// Turns raw-frame sampling on or off for the open connection.
-  void setInspect(bool on) => _workerCommands?.send(
+  void setInspect(bool on) => _session?.commands?.send(
     on ? SahiWorkerCommand.inspectOn : SahiWorkerCommand.inspectOff,
   );
 
-  void _pull() {
-    if (_disposed) return;
-    _workerCommands?.send(SahiWorkerCommand.pull);
+  /// Asks [session]'s worker for the next delta, if it still owns the feed.
+  void _pull(_WorkerSession session) {
+    if (_disposed || !identical(_session, session)) return;
+    session.commands?.send(SahiWorkerCommand.pull);
   }
 
-  void _onDelta(Int64List delta) {
+  void _onDelta(_WorkerSession session, Int64List delta) {
     final applyWatch = Stopwatch()..start();
     try {
       store.applyDelta(delta);
     } on FormatException catch (error) {
-      // A malformed delta means the worker is broken: stop pulling and
-      // report the feed as down instead of stalling while 'connected'.
+      // A malformed delta means the worker is broken: stop it and report
+      // the feed as down instead of stalling while 'connected'.
       print('[SahiWorker] bad delta: ${error.message}');
-      _setConnected(false);
+      _stop(session, 'bad delta: ${error.message}');
       return;
     }
     applyWatch.stop();
@@ -231,10 +287,13 @@ class SahiMarketController {
       // Render this delta, then ask for the next one: at most one delta
       // per displayed frame, however fast ticks arrive.
       _scheduleFlush();
-      SchedulerBinding.instance.addPostFrameCallback((_) => _pull());
+      SchedulerBinding.instance.addPostFrameCallback((_) => _pull(session));
     } else {
       // UI frozen (decode-only runs): keep collecting stats without frames.
-      _pullTimer = Timer(const Duration(milliseconds: 100), _pull);
+      _pullTimer = Timer(
+        const Duration(milliseconds: 100),
+        () => _pull(session),
+      );
     }
   }
 
@@ -256,22 +315,14 @@ class SahiMarketController {
     _connectionUpdates.add(connected);
   }
 
+  /// Stops the worker and returns once every worker of this controller
+  /// has exited.
   Future<void> disconnect() async {
     _generation++;
-    _pullTimer?.cancel();
-    _pullTimer = null;
-    _workerCommands?.send(SahiWorkerCommand.close);
-    _workerCommands = null;
-    _workerReplies?.close();
-    _workerReplies = null;
-    // The worker closes its socket on 'close'; kill it shortly after in
-    // case the close handshake stalls.
-    final worker = _worker;
-    _worker = null;
-    if (worker != null) {
-      Timer(const Duration(milliseconds: 500), worker.kill);
-    }
+    final session = _session;
+    if (session != null) _stop(session, 'Disconnected');
     _setConnected(false);
+    await Future.wait(List.of(_stopping));
   }
 
   Future<void> dispose() async {
@@ -279,4 +330,28 @@ class SahiMarketController {
     _disposed = true;
     await _connectionUpdates.close();
   }
+}
+
+/// One worker isolate and the ports that talk to it.
+class _WorkerSession {
+  _WorkerSession(this.replies) {
+    // connect awaits this; an error with nobody listening must not surface
+    // as an unhandled error.
+    connected.future.ignore();
+  }
+
+  final ReceivePort replies;
+
+  /// The spawned isolate; null if spawning failed.
+  late final Future<Isolate?> spawning;
+  SendPort? commands;
+
+  /// Set when a close was requested before the worker's command port
+  /// arrived; it is sent as soon as the port does.
+  bool closeRequested = false;
+  final Completer<void> connected = Completer<void>();
+  final Completer<void> exited = Completer<void>();
+
+  /// Set by the first stop; later stops return it.
+  Future<void>? stopped;
 }

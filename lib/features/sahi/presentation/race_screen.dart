@@ -192,12 +192,13 @@ class _RaceScreenState extends State<RaceScreen> {
     SahiRacePhase.warming || SahiRacePhase.measuring => 'Running',
     SahiRacePhase.done => 'Done',
     SahiRacePhase.failed => 'Failed',
+    SahiRacePhase.interrupted => 'Interrupted',
   };
 
   Color _phaseColor(SahiRace race) => switch (race.phase) {
     SahiRacePhase.warming || SahiRacePhase.measuring => Bench.rust,
     SahiRacePhase.done => Bench.up,
-    SahiRacePhase.failed => Bench.down,
+    SahiRacePhase.failed || SahiRacePhase.interrupted => Bench.down,
     _ => Bench.dim,
   };
 }
