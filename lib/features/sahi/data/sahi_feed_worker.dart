@@ -86,11 +86,15 @@ Future<void> sahiFeedWorkerMain(SahiWorkerConfig config) async {
     final e = engine;
     if (e == null || stop.isCompleted || !uiWaiting || !e.hasPending) return;
     uiWaiting = false;
+    // Taking the delta (pack, and for Rust the copy out of native memory)
+    // and sending it (the copy to the UI isolate) is worker time too. The
+    // delta's header already holds when its frames were ingested; this time
+    // is only known once the send returns, so it follows the delta as an
+    // int and the UI adds it to that same delta. Nothing is carried into
+    // the next delta, so the last delta of a run is fully counted.
     final watch = Stopwatch()..start();
     replyTo.send(e.takeDelta());
-    // Packing and sending the delta is worker time too. It is counted into
-    // the next delta, so per-tick worker time covers it for both engines.
-    e.addBusy(watch.elapsedMicroseconds);
+    replyTo.send(watch.elapsedMicroseconds);
   }
 
   // Listen before connecting, so a 'close' sent during the connect is seen.

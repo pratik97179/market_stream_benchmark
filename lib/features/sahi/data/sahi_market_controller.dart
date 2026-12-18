@@ -32,7 +32,9 @@ class SahiDeltaMetrics {
   /// Decode time per tick, in µs.
   final Int64List decodeSamples;
 
-  /// Worker time for these ticks: decode, coalesce and bookkeeping.
+  /// Complete worker time for this delta: ingesting its frames (copy in,
+  /// decode, coalesce) plus taking it (pack, Rust's copy out) and sending
+  /// it to the UI isolate. Idle time between messages is not counted.
   final int workerBusyMicros;
 
   /// Age of the oldest tick in the delta when the UI applied it.
@@ -178,7 +180,12 @@ class SahiMarketController {
     }
     final current = identical(_session, session) && !_disposed;
     if (message is Int64List) {
-      if (current) _onDelta(session, message);
+      // Held until the worker's send time for it arrives, right after.
+      session.pendingDelta = message;
+    } else if (message is int) {
+      final delta = session.pendingDelta;
+      session.pendingDelta = null;
+      if (current && delta != null) _onDelta(session, delta, message);
     } else if (message is SahiFrameSample) {
       if (current) _onFrame?.call(message);
     } else if (message == 'connected') {
@@ -247,7 +254,8 @@ class SahiMarketController {
     session.commands?.send(SahiWorkerCommand.pull);
   }
 
-  void _onDelta(_WorkerSession session, Int64List delta) {
+  /// [sendMicros] is the worker's time to take and send [delta].
+  void _onDelta(_WorkerSession session, Int64List delta, int sendMicros) {
     final applyWatch = Stopwatch()..start();
     try {
       store.applyDelta(delta);
@@ -276,7 +284,7 @@ class SahiMarketController {
             SahiDelta.headerLength,
             SahiDelta.headerLength + delta[SahiDelta.hDecodeSamples],
           ),
-          workerBusyMicros: delta[SahiDelta.hWorkerBusyMicros],
+          workerBusyMicros: delta[SahiDelta.hWorkerBusyMicros] + sendMicros,
           stalenessMicros: Timeline.now - delta[SahiDelta.hOldestReceiveMicros],
           applyMicros: applyWatch.elapsedMicroseconds,
         ),
@@ -345,6 +353,9 @@ class _WorkerSession {
   /// The spawned isolate; null if spawning failed.
   late final Future<Isolate?> spawning;
   SendPort? commands;
+
+  /// The last delta received, waiting for its send time.
+  Int64List? pendingDelta;
 
   /// Set when a close was requested before the worker's command port
   /// arrived; it is sent as soon as the port does.

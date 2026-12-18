@@ -23,7 +23,7 @@ class SahiLiveSample {
 
   final SahiEngineKind engine;
 
-  /// Worker time per tick (decode, coalesce and delta packing), µs.
+  /// Worker time per tick (ingest plus taking and sending deltas), µs.
   final double microsPerTick;
   final double ticksPerSecond;
   final double bytesPerSecond;

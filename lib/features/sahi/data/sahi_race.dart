@@ -46,8 +46,8 @@ class SahiRaceRun {
   /// Worker µs per tick in each [SahiRace.traceStep] of the run.
   final List<double> trace;
 
-  /// Worker time per tick: decode, coalesce and delta packing, the number
-  /// the race shows.
+  /// Worker time per tick: ingest (copy in, decode, coalesce) plus taking
+  /// and sending the deltas, the number the race shows.
   double get microsPerTick => ticks == 0 ? 0 : workerBusyMicros / ticks;
   double get ticksPerSecond => seconds == 0 ? 0 : ticks / seconds;
   double get bytesPerTick => ticks == 0 ? 0 : payloadBytes / ticks;

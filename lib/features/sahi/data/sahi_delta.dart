@@ -195,7 +195,9 @@ class SahiCoalescer {
     _decodeSamples.add(decodeMicros);
   }
 
-  /// Adds worker time: one message (decode plus [add]) or packing a delta.
+  /// Adds worker time spent ingesting one message (decode plus [add]).
+  /// Taking and sending the delta is timed by the worker and added by the
+  /// UI to the same delta.
   void addBusy(int micros) => _workerBusyMicros += micros;
 
   _Slot _slot(int id) => _slots[id] ??= _Slot(id);

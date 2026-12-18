@@ -83,11 +83,7 @@ String _us(double v) => '${v.toStringAsFixed(v < 10 ? 2 : 1)} µs';
 String _ms(double v) => '${(v / 1000).toStringAsFixed(1)} ms';
 
 final _metrics = <_Metric>[
-  _Metric(
-    'workerUsPerTick',
-    'Worker time per tick (decode, coalesce, delta)',
-    _us,
-  ),
+  _Metric('workerUsPerTick', 'Worker time per tick (ingest, delta, send)', _us),
   _Metric('decodeAvgUs', 'Decode per tick, average', _us),
   _Metric('decodeP50Us', 'Decode per tick, median', _us),
   _Metric('decodeP95Us', 'Decode per tick, p95', _us),
@@ -209,10 +205,17 @@ String renderRaceReport(RaceData data) {
     ..writeln()
     ..writeln(
       '- **Worker time per tick:** the worker\'s time from a frame\'s bytes '
-      'in Dart to state folded in, plus packing and sending the deltas, '
-      'divided by ticks. For Rust this includes copying the frame into '
-      'native memory and the FFI calls. WebSocket framing and garbage '
-      'collection on other threads are not included. This is the race result.',
+      'in Dart to state folded in, plus taking each delta (packing it, and '
+      'for Rust copying it out of native memory) and sending it to the UI '
+      'isolate, divided by ticks. For Rust this includes copying the frame '
+      'into native memory and the FFI calls. Each delta\'s take and send '
+      'time is counted with that delta, the last one of a run included. '
+      'Idle time between messages, WebSocket framing and garbage collection '
+      'on other threads are not included. This is the race result.',
+    )
+    ..writeln(
+      '- **Worker isolate busy:** the same worker time over the run, as a '
+      'share of wall time.',
     )
     ..writeln(
       '- **Decode per tick:** bytes to a decoded message. For Rust this also '

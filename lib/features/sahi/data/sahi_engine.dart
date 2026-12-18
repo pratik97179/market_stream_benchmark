@@ -34,7 +34,8 @@ abstract interface class SahiFeedEngine {
   /// copy into native memory for Rust.
   void ingest(Uint8List frame, {required int receiveMicros});
 
-  /// Adds worker time spent on one frame or on packing a delta.
+  /// Adds worker time spent ingesting one frame. Taking and sending the
+  /// delta is timed by the worker and added by the UI to the same delta.
   void addBusy(int micros);
 
   bool get hasPending;
