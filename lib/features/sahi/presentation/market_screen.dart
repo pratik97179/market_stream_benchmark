@@ -85,9 +85,11 @@ class _MarketScreenState extends State<MarketScreen> {
   late final Listenable _tapeSignals = Listenable.merge([
     for (final info in _indices) _store.byId[info.id]!.priceSignal,
   ]);
+  // The feed notifies only on state changes (engine, status), not per tick.
   late final Listenable _quoteSignals = Listenable.merge([
     _chart.priceSignal,
     widget.probe,
+    widget.feed,
   ]);
   late final Listenable _chartSignals = Listenable.merge([
     _chart.candleSignal,
@@ -255,6 +257,16 @@ class _MarketScreenState extends State<MarketScreen> {
             Text(s.info.symbol, style: Bench.heading(17)),
             const SizedBox(width: 6),
             Text('NFO', style: Bench.label(12, color: Bench.faint)),
+            const SizedBox(width: 10),
+            // Which engine feeds this screen, in its colour.
+            Text(
+              '${widget.feed.engine.label} engine',
+              style: Bench.label(
+                12,
+                color: Bench.of(widget.feed.engine),
+                weight: 700,
+              ),
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
